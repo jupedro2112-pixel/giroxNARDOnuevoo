@@ -26809,7 +26809,9 @@ async function _sorteoOurHolderKeys() {
     const hg = await getHgcashConfig(); if (hg && hg.accountName) names.push(hg.accountName);
     const cbu = (await getConfig('cbu', null)) || {}; if (cbu.titular) names.push(cbu.titular);
     for (const a of (_hgAccounts || [])) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); }
-    for (const a of (_fpAccounts || [])) { if (a.titular) names.push(a.titular); const h = _fpHolderOf(a); if (h) names.push(h); }
+    for (const a of _fpList()) { if (a.titular) names.push(a.titular); const h = _fpHolderOf(a); if (h) names.push(h); } // #241b: _fpList() incluye la cuenta Finpro de SSM
+    const extra = await getConfig('ourHolders', null); // #241b: lista a mano (como en la fuente) para exceptuar un titular propio sin deploy
+    if (Array.isArray(extra)) for (const n of extra) if (n) names.push(String(n));
   } catch (e) { logger.warn('[sorteos] no se pudieron leer nuestros titulares: ' + e.message); }
   return new Set(names.map((n) => _normName(n)).filter((n) => n.length >= 3));
 }
@@ -26890,11 +26892,18 @@ async function _sorteoFrozenGet(fk) {
   const out = []; for (let i = 0; i < (Number(h.chunks) || 0); i++) { const c = await _sorteoFrozenChunk(fk, i); if (!c) return null; for (const x of c) out.push(x); }
   return out.length === Number(h.count) ? out : null;
 }
+// #241b (auditoría): ante la duda NO se excluye — un titular nuestro escrito distinto por el banco ("TECNO SYNTRA S.A.S." vs "Tecno Syntra")
+// se reconoce igual (uno contiene al otro, como `_isOurHolder` de la fuente). Excluir de más es irreversible una vez publicada la huella.
+function _sorteoIsOurKey(k, ours) {
+  if (ours.has(k)) return true;
+  for (const o of ours) { if (o.length >= 5 && k.length >= 5 && (k.includes(o) || o.includes(k))) return true; }
+  return false;
+}
 // Multicuenta por BANCO (#152): clientes cuyo titular de transferencias (`BankMovement.fromKey`) también cargó a OTRA cuenta.
 async function _sorteoBankMulti(ids) {
   if (!ids.length) return new Set();
   let ours = new Set(); try { ours = await _sorteoOurHolderKeys(); } catch (_) {}
-  const keys = (await BankMovement.distinct('fromKey', { matchedUserId: { $in: ids }, matchStatus: { $in: SORTEO_BANK_STATES }, fromKey: { $nin: [null, ''] } })).filter((k) => k && !ours.has(k));
+  const keys = (await BankMovement.distinct('fromKey', { matchedUserId: { $in: ids }, matchStatus: { $in: SORTEO_BANK_STATES }, fromKey: { $nin: [null, ''] } })).filter((k) => k && !_sorteoIsOurKey(k, ours));
   if (!keys.length) return new Set();
   const rows = await BankMovement.aggregate([{ $match: { fromKey: { $in: keys }, matchStatus: { $in: SORTEO_BANK_STATES }, matchedUserId: { $nin: [null, ''] } } }, { $group: { _id: '$fromKey', users: { $addToSet: '$matchedUserId' } } }]);
   const want = new Set(ids); const out = new Set();
