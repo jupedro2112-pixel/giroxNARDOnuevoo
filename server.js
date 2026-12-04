@@ -3052,7 +3052,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
       // #240b (réplica #270c de BUFFALOGIROX): con `charged` marcado apenas la plataforma confirma, un error de base posterior dejaba
       // el movimiento (y el comprobante) en 'claiming' para siempre, sin Transaction y sin aviso. Ahora pasa a 'auto_charged' con el
       // error anotado — NUNCA 'needs_review', que se puede volver a asignar y cargar desde la bandeja (doble carga): la plata ya entró.
-      // Sin transactionId, el cierre diario la marca para revisar; el agente ve la nota en el chat.
+      // Sin transactionId, la bandeja muestra el chargeError; el agente ve la nota en el chat.
       try {
         await BankMovement.updateOne({ movementId: movement.movementId, matchStatus: { $in: ['claiming', 'pending'] } },
           { $set: { matchStatus: 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargedAt: new Date(), chargeError: `ACREDITADA en la plataforma, pero falló el registro local: ${String(e.message).slice(0, 200)}` } });
@@ -3061,7 +3061,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
         await Comprobante.updateOne({ id: comprobante.id, bankMatchStatus: 'claiming' },
           { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true } });
       } catch (_) {}
-      try { await _emitAdminOnlyChatNote(user.id, user.username, `🛑 La transferencia de ${dataDesc} YA SE ACREDITÓ en la plataforma, pero falló el registro interno (${String(e.message).slice(0, 120)}). NO la cargues de nuevo: el cierre diario la va a marcar. Revisá si falta registrar la carga o algún bono.`); } catch (_) {}
+      try { await _emitAdminOnlyChatNote(user.id, user.username, `🛑 La transferencia de ${dataDesc} YA SE ACREDITÓ en la plataforma, pero falló el registro interno (${String(e.message).slice(0, 120)}). NO la cargues de nuevo: quedó como cargada en la bandeja del banco con el aviso "ACREDITADA… falló el registro local". Revisá si falta registrar la carga o algún bono.`); } catch (_) {}
     } else {
       // La carga no llegó a confirmarse → liberar el candado y dejarlo reintentable.
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
