@@ -213,6 +213,7 @@
     <link rel="stylesheet" href="/css/chat.css">
     <link rel="stylesheet" href="/css/modals.css">
     <link rel="stylesheet" href="/css/responsive.css">
+    <link rel="stylesheet" href="/css/sorteos.css"> <!-- #271 -->
     <style>
         /* In-app notification banner (foreground PWA) */
         .in-app-notification-banner {
@@ -521,6 +522,11 @@
             <button class="menu-item" title="Entrar al casino con tu sesión iniciada" role="menuitem"
                 onclick="if(window.VIP&&VIP.ui&&VIP.ui.enterCasino)VIP.ui.enterCasino()">
                 <span class="menu-item-icon">🎰</span><span class="menu-item-label">Página CASINO <span style="font-weight:600;color:#00ff88;font-size:11px;">(entrás logueado)</span></span>
+            </button>
+            <!-- #271 Sorteos: oculto hasta que la función esté prendida en COMANDOS → Funciones (lo muestra js/sorteos.js). -->
+            <button class="menu-item" id="menuSorteosBtn" title="Sorteos: anotate gratis" role="menuitem" style="display:none;"
+                onclick="if(window.VIP&&VIP.sorteos&&VIP.sorteos.open)VIP.sorteos.open()">
+                <span class="menu-item-icon">🏆</span><span class="menu-item-label">Sorteos <span style="font-weight:600;color:#00ff88;font-size:11px;">(anotate gratis)</span></span>
             </button>
             <button class="menu-item referral-btn" id="referralBtn" title="Mis Referidos" role="menuitem">
                 <span class="menu-item-icon">🤝</span><span class="menu-item-label">Mis Referidos</span>
@@ -986,6 +992,9 @@
             <!-- Cartel de bonificación vigente (bono de carga activado por
                  una notificación). Render dinámico desde js/promobonus.js. -->
             <div id="promoBonusCard" style="display:none;"></div>
+            <!-- #271 SORTEOS: tarjetas de los sorteos. Las pinta js/sorteos.js y quedan ocultas si la función
+                 Sorteos está apagada en COMANDOS → Funciones (o no hay sorteos activos). -->
+            <div data-srt-cards id="srtHomeCards" hidden></div>
 
             <!-- Ruleta diaria: la celda vive ahora dentro del panel dorado
                  (.dash-top), al lado de reembolsos. -->
@@ -2273,6 +2282,7 @@
     </div>
     <script src="/js/activity.js"></script>
     <script src="/js/stories.js"></script>
+    <script src="/js/sorteos.js"></script> <!-- #271 -->
     <script src="/js/app.js"></script>
     
     <!-- ============================================

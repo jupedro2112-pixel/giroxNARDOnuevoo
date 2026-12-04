@@ -1023,6 +1023,7 @@ const STAFF_SECTION_API = {
   notifCenter: [['/api/admin/notif-center', 'all']],
   weeklyReview: [['/api/admin/weekly-review', 'all']],
   roulette: [['/api/admin/roulette', 'all'], ['/api/admin/daily-roulette', 'write']],
+  sorteos: [['/api/admin/sorteos', 'all']], // #271
   stories: [['/api/admin/stories', 'all']],
   reviews: [['/api/admin/reviews', 'all']],
   referrals: [['/api/referrals/admin', 'all']],
@@ -4387,6 +4388,7 @@ app.post('/api/hgcash/webhook', async (req, res) => {
       status: p.status || null, type: p.type || null, accountId: p.accountId || null,
       accountKey: matchedKey || null, // #229 cuenta hgcash (perfil del panel) por la que entró
       fromName: p.fromName || null, fromCBU: p.fromCBU || null, fromCUIT: p.fromCUIT || null,
+      fromKey: _bankFromKey(p.fromName), // #241 (como en la fuente): identidad bancaria normalizada — la usan los Sorteos (multicuenta por banco)
       toName: p.toName || null, toCBU: p.toCBU || null, toCUIT: p.toCUIT || null,
       date: p.date ? new Date(p.date) : null, timezone: p.timezone || null,
       topic: p.topic || null, eventType: p.eventType || null, raw: p
@@ -4860,11 +4862,12 @@ app.post('/api/admin/registration-mode', authMiddleware, adminMiddleware, async 
 // modo de registro (abierto / sólo con invitación) + funciones públicas prendidas (historias).
 app.get('/api/config/access', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const out = { registrationMode: 'open', registerInviteText: null, features: { stories: false } , playUrl: girox.getPlayUrl() }; // #228 playUrl
+  const out = { registrationMode: 'open', registerInviteText: null, features: { stories: false, sorteos: false } , playUrl: girox.getPlayUrl() }; // #228 playUrl
   try {
     out.registrationMode = await getRegistrationMode();
     if (out.registrationMode === 'invite') out.registerInviteText = await renderSystemCommand('/sys_register_invite', REGISTER_INVITE_DEFAULT, {});
     out.features.stories = await featureFlags.isOn('stories');
+    out.features.sorteos = await featureFlags.isOn('sorteos'); // #271
   } catch (_) {}
   res.json(out);
 });
@@ -8464,7 +8467,7 @@ app.get('/api/messages/:userId', authMiddleware, async (req, res) => {
         $project: {
           _id: 0, id: 1, senderId: 1, senderUsername: 1, senderRole: 1,
           receiverId: 1, receiverRole: 1, content: 1, type: 1, read: 1,
-          adminOnly: 1, timestamp: 1
+          adminOnly: 1, timestamp: 1, metadata: 1 // #271: el botón del chat (explicación del sorteo) viaja en metadata
         }
       }
     ]);
@@ -12587,7 +12590,12 @@ async function initializeData() {
       description: 'Registro SÓLO CON INVITACIÓN (COMANDOS → Registro de clientes): aviso que ve quien quiere registrarse sin código de referido ni link de publicidad.',
       type: 'message',
       response: REGISTER_INVITE_DEFAULT
-    }
+    },
+    // #271 SORTEOS (sólo se usan con la función Sorteos prendida en COMANDOS → Funciones)
+    { name: '/sys_sorteo_explain', description: 'Sorteos → "🏆 Explicación del sorteo" que manda Soporte desde el chat (botón del panel). Variables (de la config de Sorteos): {mensual}, {gran} (una línea por sorteo con fechas y premios), {puntos}, {tickets}, {pts}, {ptsper}, {requisitos}, {extra} (SORTEO EXTRA), {pago}.', type: 'message', response: SORTEO_EXPLAIN_DEFAULT },
+    { name: '/sys_sorteo_winner', description: 'Sorteos → push al GANADOR de un sorteo (1° premio, quincenal o SORTEO EXTRA). Variables: {premio}, {ticket}. Vacío = no se manda la push.', type: 'message', response: SORTEO_WINNER_DEFAULT },
+    { name: '/sys_sorteo_paid', description: 'Sorteos → mensaje + push al cliente cuando se le ACREDITA un premio en plata (SORTEO EXTRA o quincenal). Variables: {monto}, {sorteo}, {rollover} (nota del rollover REAL del premio; vacía si no tiene — si la sacás del texto, se agrega al final igual).', type: 'message', response: SORTEO_PAID_DEFAULT },
+    { name: '/sys_sorteo_nudge', description: 'Sorteos → push del aviso semanal (lunes 12 h y 19 h) a quien carga y no se anotó al sorteo mensual. Variables: {premio}, {sorteo}. Vacío = no se manda.', type: 'message', response: SORTEO_NUDGE_DEFAULT }
   ];
   for (const cmd of systemCmds) {
     await Command.findOneAndUpdate(
@@ -24399,10 +24407,11 @@ async function _processOneNotifBatch(batchId) {
           await Message.create({
             id: uuidv4(), senderId: 'system', senderUsername: 'Sistema', senderRole: 'admin',
             receiverId: u.id, receiverRole: 'user', content: mensajeChat,
-            type: 'system', timestamp: new Date(), read: false
+            type: 'system', timestamp: new Date(), read: false,
+            metadata: batch.link ? { action: String(batch.link).split('open=')[1] } : null // #271b: botón del chat (p.ej. 'sorteos')
           });
           const _isJourney = /^Recorrido/.test(String(batch.name || '')); // #225: el recorrido es 'personal'; el resto, 'promo'
-          const r = await sendPushIfOffline(u, pushTitle, pushBody, { tag: 'notif-batch', kind: _isJourney ? 'personal' : 'promo' });
+          const r = await sendPushIfOffline(u, pushTitle, pushBody, Object.assign({ tag: 'notif-batch' }, batch.link ? { url: batch.link } : {}, { kind: _isJourney ? 'personal' : 'promo' })); // #271b link
           if (r && r.sent > 0 && !_isJourney) User.updateOne({ id: u.id }, { $inc: { 'notifPrefs.fatigue': 1 } }).catch(() => {}); // #225 fatiga
           delivery = (r && r.delivery) || 'none';
         } else {
@@ -24790,6 +24799,7 @@ async function _createNotifBatchFromBody(body, user) {
     }
     const title = String(b.title || '').trim().slice(0, 100) || '🎁 Tenés un regalo';
     const name = String(b.name || '').trim().slice(0, 60);
+    const link = /^\/\?open=[a-z]{2,20}$/.test(String(b.link || '')) ? String(b.link) : null; // #271b: pantalla que abre el aviso
 
     // Código (solo modo code): el que mandó el panel o uno autogenerado.
     // Sin caracteres confundibles (0/O, 1/I/L) para dictarlo fácil.
@@ -24857,7 +24867,7 @@ async function _createNotifBatchFromBody(body, user) {
     const batch = {
       id: uuidv4(),
       name, mode, giftType, amount, rolloverX, code, validHours, useHours, sentAt, expiresAt, capARS, capExcessPct,
-      title, message,
+      title, message, link,
       sentBy: req.user.username, sentByRole: req.user.role,
       ...audience,
       sendDone: false,
@@ -26704,6 +26714,948 @@ app.get('/api/admin/reactivacion/stats', authMiddleware, adminMiddleware, async 
   }
 });
 
+
+// ===== #271 SORTEOS (réplica de PICA ROJA #915 → #981, #969, #1036, #1037, #1039, #1138-i; #271b: correcciones de la auditoría) =====
+// En ESTE repo es el #241 del WORKLOG: réplica del estado final de BUFFALOGIROX #271–#271d (los `#271x` de los comentarios son
+// números del WORKLOG de la fuente). Adaptado: sin equipos (marca fija, comunidad general) y helpers propios `_sorteoRolloverNote`,
+// `_sorteoSendSystemMessage` y `_sorteoOurHolderKeys` (acá no existen los generales de la fuente).
+// ============================================================
+// Dos sorteos con ranking en vivo ('mensual' y 'gran'): 1° premio por TICKETS (rifa verificable: huella + semilla sobre una lista
+// CONGELADA), 2° y 3° por ranking de PUNTOS (congelado al publicar la huella), SORTEO EXTRA en plata (también con huella) y quincenales.
+// INTERRUPTOR MAESTRO: `featureFlags.sorteos` (COMANDOS → 🧩 Funciones), APAGADO de fábrica. Apagado ⇒ `GET /api/sorteos` responde
+// { enabled:false, off:true } (la app esconde todo), el resto de las rutas 404 FEATURE_OFF, y el motor / el aviso semanal no hacen nada.
+// `Config['sorteos'].enabled` es el interruptor de adentro de la sección (también apagado de fábrica).
+// Tiempos en sorteosRules (FREEZE_H, REVEAL_H, MIN_GAP_H, MID_REVEAL_HOUR) y reglas de cuándo se puede publicar/revelar en
+// `commitBlock` / `revealBlock` (nunca se adelanta). Al publicar la huella se guarda la lista de tickets que pueden ganar (anotados
+// antes del cierre, sin bloqueados / marcados / staff / multicuenta por banco) en `Config['srtfrz:<sorteo>:<hash>']` y su huella en el
+// registro; al revelar, ganador = lista[sha256(semilla|sorteo) mod cantidad] (uniforme, sin "pasar al siguiente").
+// PLATA: premios en plata (SORTEO EXTRA y quincenales) sólo desde el panel (`POST /api/admin/sorteos/:key/pay`) por `girox.creditGift`
+// con reference FIJA `sorteosRules.prizeRef`: reintentar o tocar dos veces nunca paga dos veces.
+// Multi-instancia: el registro Config['sorteodraws'] se escribe POR CAMPO con escrituras condicionales y las pasadas toman un lock
+// atómico con dueño (`_sorteoLock` / `_sorteoLockRenew` / `_sorteoUnlock`).
+const SorteoEntry = require('./src/models/SorteoEntry');
+const SorteoScore = require('./src/models/SorteoScore');
+const SorteoTicket = require('./src/models/SorteoTicket');
+const SorteoCounter = require('./src/models/SorteoCounter');
+const SorteoImage = require('./src/models/SorteoImage');
+const sorteosRules = require('./src/services/sorteos');
+const SORTEO_KEYS = ['mensual', 'gran'];
+const SORTEO_REAL_DEP = { type: 'deposit', status: { $nin: ['failed', 'cancelled'] }, 'metadata.source': { $nin: ['install_bonus', 'welcome_gift', 'welcome_code', 'payout_refund'] }, description: { $not: /PRUEBA/i } };
+const SORTEO_WEEK_DAYS = 7; // #1039: la cuenta tiene que tener al menos 7 días para anotarse (seguridad)
+const SORTEO_DRAWS_KEY = 'sorteodraws';
+const SORTEO_TICK_LOCK_MS = 30 * 60000; // el lock del motor se renueva mientras corre
+const SORTEO_TICK_EVERY_MS = 50 * 60000; // #271c: al terminar el lock queda tomado hasta 50 min después del arranque (una pasada por hora entre TODAS las instancias)
+const SORTEO_FROZEN_CHUNK = 20000; // #271c: la lista congelada se guarda en docs de a 20.000 (nunca toca el límite de 16 MB de Mongo); es también la página pública
+const SORTEO_ACTIVATED_KEY = 'sorteoactivated'; // #271c: { <sorteo>: ISO } primera vez que el motor lo procesó con todo prendido
+const SORTEO_OFF = { error: 'Sorteos está apagado (COMANDOS → Funciones).', code: 'FEATURE_OFF' };
+const SORTEO_WINNER_DEFAULT = 'Salió tu número: ganaste {premio}. Te escribimos por el chat de la app para coordinar la entrega. 🍀';
+const SORTEO_PAID_DEFAULT = '🎉 ¡Felicitaciones! Te acreditamos {monto} del {sorteo}. Ya está en tu saldo.{rollover} ¡Suerte! 🍀';
+const SORTEO_NUDGE_DEFAULT = 'Jugás pero todavía no estás anotado. Anotate gratis en 1 toque y entrá al sorteo del {premio}.';
+const SORTEO_EXPLAIN_DEFAULT = '🏆 Te explico los SORTEOS en corto:\n\n{mensual}\n\n{gran}\n\n🧮 Puntos (ranking, 2° y 3° premio): {puntos}. Los bonos no suman.\n\n🎟️ Tickets (1° premio): {tickets}. Cada ticket es un número a tu nombre que ves en "Mis tickets"; al cierre publicamos la huella del sorteo y el día del sorteo la semilla: cualquiera puede verificar el ganador.\n\nTodo se actualiza cada hora y ves tu puesto, tus puntos y tus tickets en vivo, con los demás nombres tapados.\n\n📝 Para participar tenés que anotarte desde la app ({requisitos}). Son dos sorteos separados: te anotás en cada uno.\n\n{extra}💵 Los premios se cobran {pago}, al titular de la cuenta.\n\n👉 Tocá el botón de abajo para ver los premios, el ranking y anotarte. ¡Suerte! 🍀';
+async function _sorteosOn() { try { return await featureFlags.isOn('sorteos'); } catch (_) { return false; } }
+const _sorteoGate = async (req, res, next) => {
+  try { if (!(await _sorteosOn())) return res.status(404).json(SORTEO_OFF); next(); }
+  catch (_) { res.status(500).json({ error: 'Error del servidor' }); }
+};
+const _sorteoOwnerOnly = (req, res, next) => { if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Sólo el administrador general.' }); next(); };
+async function _sorteosCfg() { return sorteosRules.normalize(await getConfig('sorteos', null)); }
+// Para GUARDAR: si la base falla NO se mezcla sobre los defaults (getConfig devolvería null y se pisaría la config real).
+async function _sorteosCfgStrict() { const doc = await Config.findOne({ key: 'sorteos' }).lean(); return sorteosRules.normalize(doc ? doc.value : null); }
+let _sorteoDiag = { lastTickAt: null, lastError: null, runs: {} }; let _sorteoRunning = false;
+async function _sorteoDiagSave() { try { await Config.set('sorteodiag', _sorteoDiag, 'system'); } catch (_) {} }
+// Lock ATÓMICO con DUEÑO para multi-instancia: devuelve el token del dueño (o null). Si la base falla, NO corre. Sólo el dueño lo
+// renueva o lo suelta (un lock vencido y tomado por otra instancia no se suelta desde la vieja).
+function _sorteoLockKey(name) { return ('srtlock_' + name).toLowerCase().replace(/[^a-z0-9_-]/g, '_'); }
+async function _sorteoLock(name, ttlMs, opts) {
+  const key = _sorteoLockKey(name); const now = Date.now(); const owner = uuidv4(); const value = { until: now + ttlMs, owner, at: new Date().toISOString() };
+  const free = [{ 'value.until': { $lt: now } }, { 'value.until': null }]; if (opts && opts.orDone) free.push({ 'value.done': true }); // "Recalcular" puede tomar un lock que sólo está "descansando"
+  try {
+    const r = await Config.findOneAndUpdate({ key, $or: free }, { $set: { value, updatedAt: new Date() } }, { new: true });
+    if (r) return owner;
+    try { await Config.create({ key, value, updatedBy: 'system' }); return owner; } catch (_) { return null; }
+  } catch (_) { return null; }
+}
+async function _sorteoLockRenew(name, owner, ttlMs) { if (!owner) return false; try { const r = await Config.updateOne({ key: _sorteoLockKey(name), 'value.owner': owner }, { $set: { 'value.until': Date.now() + ttlMs } }); return !!(r && r.matchedCount); } catch (_) { return false; } }
+// #271c: el motor NO suelta el lock al terminar: lo deja "descansando" (done) hasta `until` ⇒ N instancias no hacen N pasadas por hora.
+async function _sorteoLockRest(name, owner, until) { if (!owner) return; try { await Config.updateOne({ key: _sorteoLockKey(name), 'value.owner': owner }, { $set: { 'value.until': Math.max(Date.now(), until), 'value.done': true } }); } catch (_) {} }
+// #271c: locks de un solo uso (pago, revelado): se BORRAN al terminar (la marca `paid` / `revealedAt` es la que protege; no quedan docs sueltos).
+async function _sorteoLockDrop(name, owner) { if (!owner) return; try { await Config.deleteOne({ key: _sorteoLockKey(name), 'value.owner': owner }); } catch (_) {} }
+async function _sorteoUnlock(name, owner) { if (!owner) return; try { await Config.updateOne({ key: _sorteoLockKey(name), 'value.owner': owner }, { $set: { 'value.until': 0 } }); } catch (_) {} }
+// Marca de la app para las Bases: acá no hay equipos, es UNA marca.
+const SORTEO_BRAND = 'CARGAS 1GIROX';
+async function _sorteoBrandFor() { return SORTEO_BRAND; }
+// Nota del ROLLOVER real de un premio para el aviso al cliente (x0 = sin nota). Mismo criterio que `_rolloverNoteText` de la fuente.
+function _sorteoRolloverNote(x) {
+  const n = Math.max(0, Math.round(Number(x) || 0)); if (!n) return '';
+  return `\n\n🎯 Este premio tiene ROLLOVER x${n}: ya podés jugarlo, y para poder RETIRARLO tenés que apostarlo ${n} veces (recibís $1.000 → apostás $${(1000 * n).toLocaleString('es-AR')}). Las apuestas en DEPORTES no suman.`;
+}
+// Mensaje del sistema al chat del cliente (+ push opcional). `metadata.action` pinta el botón del chat en la PWA.
+async function _sorteoSendSystemMessage(user, content, { metadata = null, push = null } = {}) {
+  try {
+    const msg = await Message.create({ id: uuidv4(), senderId: 'admin', senderUsername: 'Sistema', senderRole: 'admin', receiverId: user.id, receiverRole: 'user', content, type: 'system', metadata: metadata || null, timestamp: new Date(), read: false });
+    const data = { id: msg.id, senderId: 'admin', senderUsername: 'Sistema', senderRole: 'admin', receiverId: user.id, receiverRole: 'user', content, timestamp: msg.timestamp, type: 'system', metadata: metadata || null };
+    io.to(`user_${user.id}`).emit('new_message', data);
+    io.to(`chat_${user.id}`).emit('new_message', data);
+    notifyAdmins('new_message', { message: data, userId: user.id, username: user.username });
+    if (push && push.title) sendPushIfOffline(user, push.title, push.body || '', push.data || {}).catch((e) => logger.warn(`[FCM] ${push.title} → ${user.username}: ${e.message}`));
+    return msg;
+  } catch (e) { logger.warn(`[sorteos] no se pudo enviar el mensaje a ${user && user.username}: ${e.message}`); return null; }
+}
+// NUESTROS titulares (el que RECIBE la plata nunca es señal de multicuenta), normalizados igual que `BankMovement.fromKey`.
+const SORTEO_BANK_STATES = ['auto_charged', 'manual_charged', 'shadow_matched', 'needs_review', 'duplicate'];
+async function _sorteoOurHolderKeys() {
+  const names = [];
+  try {
+    const hg = await getHgcashConfig(); if (hg && hg.accountName) names.push(hg.accountName);
+    const cbu = (await getConfig('cbu', null)) || {}; if (cbu.titular) names.push(cbu.titular);
+    for (const a of (_hgAccounts || [])) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); }
+    for (const a of (_fpAccounts || [])) { if (a.titular) names.push(a.titular); const h = _fpHolderOf(a); if (h) names.push(h); }
+  } catch (e) { logger.warn('[sorteos] no se pudieron leer nuestros titulares: ' + e.message); }
+  return new Set(names.map((n) => _normName(n)).filter((n) => n.length >= 3));
+}
+// Requisitos para anotarse: app instalada (token FCM de la app instalada), notificaciones (algún token), Comunidad (lo declara el cliente),
+// celular VERIFICADO por SMS (#271b), al menos una carga real (de la vida) y la cuenta con 7 días.
+function _sorteoChecksOf(user, communityDeclared, hasDeposit) {
+  const toks = Array.isArray(user.fcmTokens) ? user.fcmTokens : [];
+  const app = user.fcmTokenContext === 'standalone' || toks.some((t) => t && t.context === 'standalone');
+  const notif = !!(user.fcmToken || toks.length);
+  const phone = user.phoneVerified === true && /^\d{10}$/.test(String(user.phone || '').replace(/\D/g, '').slice(-10));
+  const week = !user.createdAt || (Date.now() - new Date(user.createdAt).getTime()) >= SORTEO_WEEK_DAYS * 86400000;
+  return { app, notif, telegram: !!communityDeclared, phone, deposit: !!hasDeposit, week };
+}
+function _sorteoMissing(cfg, checks) { const r = cfg.requirements || {}; return ['app', 'notif', 'telegram', 'phone', 'deposit', 'week'].filter((k) => r[k] && !checks[k]); }
+// Apostado + bono otorgado por jugador en [start, until] (tramos ≤85 días, lotes de 100). Falla ⇒ tira (no se tocan los puntajes).
+async function _sorteoStats(usernames, start, until) {
+  const out = {}; const SPAN = 85 * sorteosRules.DAY;
+  for (let t0 = start.getTime(); t0 <= until.getTime(); t0 += SPAN) {
+    const a = new Date(t0), b = new Date(Math.min(t0 + SPAN - 1000, until.getTime()));
+    for (let i = 0; i < usernames.length; i += 100) {
+      const chunk = usernames.slice(i, i + 100);
+      const r = await girox.getPlayersStatsBatch(chunk, a, b, 'sorteo');
+      if (!r || !r.success) throw new Error('stats batch: ' + ((r && (r.error || r.code)) || 'falló'));
+      for (const u of chunk) { const p = r.players[u]; if (!out[u]) out[u] = { wagered: 0, bonusGranted: 0 }; if (p) { out[u].wagered += Number(p.wagered) || 0; out[u].bonusGranted += Number(p.bonusGranted) || 0; } }
+    }
+  }
+  return out;
+}
+// Emisión de TICKETS: números correlativos del sorteo (contador atómico) + `seq` = n° de ticket DEL CLIENTE en el período (índice único
+// key+periodKey+userId+seq). Lo ya emitido se CUENTA en SorteoTicket (no en el puntaje), así que un corte a mitad de camino o una
+// pasada repetida nunca duplica: a lo sumo choca con el índice y la próxima pasada sigue desde lo que de verdad quedó guardado.
+async function _sorteoIssueTickets(key, periodKey, userId, username, reasons, now, seqFrom) {
+  const want = reasons.length; if (!want) return 0;
+  const c = await SorteoCounter.findOneAndUpdate({ key, periodKey }, { $inc: { next: want } }, { upsert: true, new: true }).lean();
+  const end = Number(c.next), start = end - want + 1; const docs = [];
+  for (let i = 0; i < want; i++) docs.push({ key, periodKey, n: start + i, seq: seqFrom + i, userId, username, reason: reasons[i], at: now });
+  await SorteoTicket.insertMany(docs, { ordered: true });
+  return want;
+}
+// ---- Registro de sorteos: Config['sorteoDraws'] escrito POR CAMPO (nunca leer → mezclar → guardar el objeto entero: se pisaban).
+// #271c: lectura ESTRICTA (si la base falla, tira: el motor saltea la pasada en vez de re-puntuar un período ya publicado).
+async function _sorteoDrawsAll() { const doc = await Config.findOne({ key: SORTEO_DRAWS_KEY }).lean(); return (doc && doc.value) || {}; }
+async function _sorteoDrawGet(dk) { return (await _sorteoDrawsAll())[dk] || null; }
+// Escritura condicional: true = se escribió (la condición se cumplía); false = otra instancia / otro admin ya lo había hecho.
+// #271c: el doc se crea UNA vez ($setOnInsert) y después todo es updateOne SIN upsert: una condición que no se cumple da matchedCount 0
+// (nunca un E11000 ambiguo) y quien llama vuelve a leer lo guardado.
+let _sorteoDrawsReady = false;
+async function _sorteoDrawsEnsure() {
+  if (_sorteoDrawsReady) return;
+  try { await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $setOnInsert: { key: SORTEO_DRAWS_KEY, value: {}, updatedBy: 'system', updatedAt: new Date() } }, { upsert: true }); }
+  catch (e) { if (!(e && e.code === 11000)) throw e; } // dos instancias creándolo a la vez: ya existe
+  _sorteoDrawsReady = true;
+}
+async function _sorteoDrawSaveIf(dk, d, cond) {
+  for (let i = 0; i < 2; i++) {
+    await _sorteoDrawsEnsure();
+    const r = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY }, cond), { $set: { ['value.' + dk]: d, updatedAt: new Date() } });
+    if (r && r.matchedCount) return true;
+    if (await Config.findOne({ key: SORTEO_DRAWS_KEY }).select('_id').lean()) return false; // la condición no se cumplía
+    _sorteoDrawsReady = false; // #271d: el doc no existe (se borró): se vuelve a crear y se reintenta UNA vez
+  }
+  return false;
+}
+// Lo que se muestra en el panel antes de revelar: NUNCA la semilla (#271b).
+function _sorteoNoSeed(d) { if (!d || d.revealedAt) return d || null; const o = Object.assign({}, d); delete o.seed; return o; }
+// Lista CONGELADA al publicar la huella (doc aparte por sorteo + huella: no infla Config['sorteoDraws']).
+function _sorteoFrozenKey(dk, seedHash) { return ('srtfrz:' + dk + ':' + String(seedHash).slice(0, 16)).toLowerCase(); }
+// #271c: en PARTES de SORTEO_FROZEN_CHUNK (`<fk>:<i>`) + cabecera `<fk>` { chunks, count } escrita al final (sin cabecera = incompleta).
+async function _sorteoFrozenSave(fk, list) {
+  const C = SORTEO_FROZEN_CHUNK; const chunks = Math.ceil(list.length / C);
+  for (let i = 0; i < chunks; i++) await Config.collection.updateOne({ key: fk + ':' + i }, { $setOnInsert: { key: fk + ':' + i, value: { items: list.slice(i * C, (i + 1) * C) }, updatedBy: 'system', updatedAt: new Date() } }, { upsert: true });
+  await Config.collection.updateOne({ key: fk }, { $setOnInsert: { key: fk, value: { chunks, count: list.length, chunkSize: C }, updatedBy: 'system', updatedAt: new Date() } }, { upsert: true });
+}
+async function _sorteoFrozenHead(fk) { const doc = await Config.findOne({ key: fk }).lean(); return doc && doc.value ? doc.value : null; }
+async function _sorteoFrozenChunk(fk, i) { const doc = await Config.findOne({ key: fk + ':' + i }).lean(); return doc && doc.value && Array.isArray(doc.value.items) ? doc.value.items : null; }
+async function _sorteoFrozenGet(fk) {
+  const h = await _sorteoFrozenHead(fk); if (!h) return null; if (Array.isArray(h.list)) return h.list;
+  const out = []; for (let i = 0; i < (Number(h.chunks) || 0); i++) { const c = await _sorteoFrozenChunk(fk, i); if (!c) return null; for (const x of c) out.push(x); }
+  return out.length === Number(h.count) ? out : null;
+}
+// Multicuenta por BANCO (#152): clientes cuyo titular de transferencias (`BankMovement.fromKey`) también cargó a OTRA cuenta.
+async function _sorteoBankMulti(ids) {
+  if (!ids.length) return new Set();
+  let ours = new Set(); try { ours = await _sorteoOurHolderKeys(); } catch (_) {}
+  const keys = (await BankMovement.distinct('fromKey', { matchedUserId: { $in: ids }, matchStatus: { $in: SORTEO_BANK_STATES }, fromKey: { $nin: [null, ''] } })).filter((k) => k && !ours.has(k));
+  if (!keys.length) return new Set();
+  const rows = await BankMovement.aggregate([{ $match: { fromKey: { $in: keys }, matchStatus: { $in: SORTEO_BANK_STATES }, matchedUserId: { $nin: [null, ''] } } }, { $group: { _id: '$fromKey', users: { $addToSet: '$matchedUserId' } } }]);
+  const want = new Set(ids); const out = new Set();
+  for (const r of rows) if ((r.users || []).length > 1) for (const u of r.users) if (want.has(u)) out.add(u);
+  return out;
+}
+// Quiénes NO pueden ganar: bloqueados, marcados por el antifraude, staff y multicuenta por banco.
+async function _sorteoBadWhy(ids) {
+  const out = new Map(); if (!ids.length) return out;
+  const us = await User.find({ id: { $in: ids }, $or: [{ isBlocked: true }, { 'fraudFlags.0': { $exists: true } }, { role: { $ne: 'user' } }] }).select('id isBlocked role').lean();
+  for (const u of us) out.set(u.id, u.isBlocked ? 'bloqueado' : (u.role && u.role !== 'user' ? 'staff' : 'marcado por el antifraude'));
+  for (const u of await _sorteoBankMulti(ids)) if (!out.has(u)) out.set(u, 'multicuenta por banco');
+  return out;
+}
+async function _sorteoBadUsers(ids) { return new Set((await _sorteoBadWhy(ids)).keys()); }
+// #271c: lo que queda en el acta para el panel (hasta 200; el total en excludedCount).
+function _sorteoExcludedList(why, names) { return [...why].slice(0, 200).map(([userId, w]) => ({ userId, username: (names && names.get(userId)) || '', why: w })); }
+// Tickets que pueden ganar: de clientes anotados hasta `joinedBy` y sin cuentas excluidas, ordenados por número.
+async function _sorteoEligibleTickets(key, periodKey, joinedBy) {
+  const [tks, ents] = await Promise.all([SorteoTicket.find({ key, periodKey }).select('n userId username').lean(), SorteoEntry.find({ key, joinedAt: { $lte: joinedBy } }).select('userId').lean()]);
+  const joined = new Set(ents.map((e) => e.userId)); const holders = [...new Set(tks.map((t) => t.userId))].filter((u) => joined.has(u));
+  const why = await _sorteoBadWhy(holders); const names = new Map(tks.map((t) => [t.userId, t.username]));
+  return { total: tks.length, list: tks.filter((t) => joined.has(t.userId) && !why.has(t.userId)).map((t) => t.n).sort((a, b) => a - b), excluded: _sorteoExcludedList(why, names), excludedCount: why.size };
+}
+const _sorteoSort = { points: -1, wagered: -1, firstDepositAt: 1 };
+// Candidatos al 2° y 3° (congelados al publicar la huella del 1° premio): anotados hasta el cierre, con carga, sin cuentas excluidas.
+// #271c: PRIMERO los anotados (hasta el corte) y recién ahí el ranking entre ellos, de a páginas, hasta juntar 5 sin cuentas excluidas.
+async function _sorteoRankTop(key, periodKey, joinedBy) {
+  const ids = (await SorteoEntry.find({ key, joinedAt: { $lte: joinedBy } }).select('userId').lean()).map((e) => e.userId);
+  if (!ids.length) return [];
+  const out = []; const PAGE = 50;
+  for (let skip = 0; out.length < 5; skip += PAGE) {
+    const rows = await SorteoScore.find({ key, periodKey, userId: { $in: ids }, points: { $gt: 0 }, deposits: { $gte: 1 } }).sort(_sorteoSort).skip(skip).limit(PAGE).select('userId username points wagered').lean();
+    if (!rows.length) break;
+    const bad = await _sorteoBadUsers(rows.map((r) => r.userId));
+    for (const r of rows) if (!bad.has(r.userId) && out.length < 5 && !out.some((o) => o.userId === r.userId)) out.push({ userId: r.userId, username: r.username, points: r.points });
+    if (rows.length < PAGE) break;
+  }
+  return out;
+}
+// #271c: ACTIVACIÓN por sorteo — la primera vez que el motor lo procesa con la función, el interruptor de adentro y el sorteo prendidos
+// (y sin PRÓXIMAMENTE). Un período que terminó ANTES de eso nunca se puntúa ni se sortea solo.
+// Doc: { <sorteo>: ISO activación, by: { <sorteo>: quién/por qué }, lastOk: { <sorteo>: ISO última pasada completa } }.
+async function _sorteoActDoc() { const doc = await Config.findOne({ key: SORTEO_ACTIVATED_KEY }).lean(); return (doc && doc.value) || {}; }
+async function _sorteoActivatedGet(key) { const at = (await _sorteoActDoc())[key]; return at ? new Date(at) : null; }
+async function _sorteoActivate(key, now) {
+  try { await Config.collection.updateOne({ key: SORTEO_ACTIVATED_KEY, ['value.' + key]: { $exists: false } }, { $set: { ['value.' + key]: now.toISOString(), ['value.by.' + key]: 'primera pasada', updatedAt: now } }, { upsert: true }); }
+  catch (e) { if (!(e && e.code === 11000)) throw e; } // ya estaba activado
+  const v = await _sorteoActDoc(); if (!v[key]) throw new Error('no se pudo leer la fecha de activación');
+  return { at: new Date(v[key]), lastOk: v.lastOk && v.lastOk[key] ? new Date(v.lastOk[key]) : null };
+}
+// #271d: REINICIAR la activación (botón del panel o el motor al volver de un apagón de un período entero): desde ahora; lo que cerró antes
+// no se sortea nunca.
+async function _sorteoReactivate(key, now, by) { await Config.collection.updateOne({ key: SORTEO_ACTIVATED_KEY }, { $set: { ['value.' + key]: now.toISOString(), ['value.by.' + key]: String(by || '').slice(0, 80), updatedAt: now } }, { upsert: true }); return now; }
+async function _sorteoMarkOk(key, now) { try { await Config.collection.updateOne({ key: SORTEO_ACTIVATED_KEY }, { $set: { ['value.lastOk.' + key]: now.toISOString() } }); } catch (_) {} }
+// Período del sorteo pedido (el mensual acepta un mes cerrado; el Gran Sorteo sólo el vigente). #271c: nunca antes del mes de inicio ni
+// un período que cerró antes de activar los sorteos.
+async function _sorteoPeriodFor(s, periodKey, now) {
+  const cur = sorteosRules.periodOf(s, now); let p = null;
+  if (!periodKey || periodKey === cur.periodKey) p = cur;
+  else if (s.key === 'mensual') { p = sorteosRules.periodOfKey(s, periodKey, now); if (p && /^\d{4}-\d{2}$/.test(String(s.startMonth || '')) && p.periodKey < s.startMonth) p = null; }
+  if (!p) return null;
+  if (p.status === 'closed') { const act = await _sorteoActivatedGet(s.key); if (!act || p.end < act) return null; }
+  return p;
+}
+// Publica la HUELLA (compromiso), congela la lista de tickets que pueden ganar y, en el 1° premio, los candidatos al 2° y 3°. Idempotente.
+// Quien llama controla antes `sorteosRules.commitBlock` (no se publica antes de tiempo).
+async function _sorteoDrawCommit(cfg, key, p, kind, date, by) {
+  const dk = sorteosRules.drawKey(key, p.periodKey, kind, date); const s = cfg[key] || {};
+  const cur = await _sorteoDrawGet(dk); if (cur && cur.seedHash) return cur;
+  const now = new Date(); const joinedBy = kind === 'main' ? p.end : now;
+  const el = await _sorteoEligibleTickets(key, p.periodKey, joinedBy);
+  const seed = sorteosRules.newSeed(); const seedHash = sorteosRules.commitHash(seed); const frozenKey = _sorteoFrozenKey(dk, seedHash);
+  await _sorteoFrozenSave(frozenKey, el.list);
+  // #271c: monto del quincenal, premio y hora de revelado quedan FIJOS en el acta al publicar la huella (cambiar la config después no los toca).
+  const d = { kind, key, periodKey: p.periodKey, date: date || null, committedAt: now.toISOString(), by: by || 'automático', seed, seedHash, total: el.total, count: el.list.length, eligHash: sorteosRules.listHash(el.list), frozenKey, joinedBy: new Date(joinedBy).toISOString(),
+    excluded: el.excluded, excludedCount: el.excludedCount, amount: kind === 'mid' ? Number((s.midDraws || {}).amount) || 0 : null, prize: kind === 'main' ? (((s.prizes || [])[0] || {}).name || '') : null, revealAt: kind === 'main' ? new Date(p.revealAt).toISOString() : null,
+    revealedAt: null, winner: null, method: 'lista[sha256(semilla|sorteo) mod cantidad], v3' };
+  if (kind === 'main') d.rankTop = await _sorteoRankTop(key, p.periodKey, joinedBy);
+  await _sorteoDrawSaveIf(dk, d, { ['value.' + dk + '.seedHash']: { $exists: false } });
+  const saved = await _sorteoDrawGet(dk); // #271c: SIEMPRE lo que quedó guardado (nunca un `d` sin guardar)
+  if (!saved || !saved.seedHash) throw new Error('no se pudo guardar la huella de ' + dk);
+  if (saved.seedHash === d.seedHash) logger.info(`[sorteos] HUELLA publicada ${dk}: ${d.count} de ${d.total} tickets pueden ganar (${by || 'automático'})`);
+  return saved;
+}
+// Revela la semilla y calcula el ganador sobre la lista congelada. Devuelve { draw } o { blocked: motivo, draw }.
+async function _sorteoDrawReveal(cfg, key, p, kind, date, by) {
+  const dk = sorteosRules.drawKey(key, p.periodKey, kind, date); let d = await _sorteoDrawGet(dk);
+  const why = sorteosRules.revealBlock(d, p, kind, date, new Date()); if (why) return { blocked: why, draw: d };
+  if (d.revealedAt) return { draw: d };
+  const lock = 'reveal-' + dk; const owner = await _sorteoLock(lock, 10 * 60000);
+  if (!owner) return { blocked: 'Se está revelando ahora mismo.', draw: d };
+  try {
+    d = (await _sorteoDrawGet(dk)) || d; if (d.revealedAt) return { draw: d };
+    const list = await _sorteoFrozenGet(d.frozenKey);
+    if (!list || sorteosRules.listHash(list) !== d.eligHash) throw new Error('lista congelada faltante o distinta de su huella (' + dk + ')');
+    const idx = sorteosRules.drawIndex(d.seed, dk, list.length); let winner = null;
+    if (idx >= 0) { const t = await SorteoTicket.findOne({ key, periodKey: p.periodKey, n: list[idx] }).select('n userId username').lean(); if (t) winner = { n: t.n, userId: t.userId, username: t.username }; }
+    const s = cfg[key] || {};
+    const rank = kind === 'main' ? (d.rankTop || []).filter((u) => !winner || u.userId !== winner.userId).slice(0, 2).map((u, i) => Object.assign({ pos: i + 2 }, u)) : null;
+    const out = Object.assign({}, d, { revealedAt: new Date().toISOString(), revealedBy: by || 'automático', index: idx, winner, rank, amount: kind === 'mid' ? (d.amount != null ? Number(d.amount) || 0 : Number((s.midDraws || {}).amount) || 0) : null, prize: kind === 'main' ? (d.prize != null ? d.prize : (((s.prizes || [])[0] || {}).name || '')) : null, note: list.length ? null : 'no había tickets que pudieran ganar' });
+    // Revelado UNA sola vez (cron + panel o dos instancias): sólo quien lo escribe avisa.
+    const wrote = await _sorteoDrawSaveIf(dk, out, { ['value.' + dk + '.revealedAt']: null });
+    if (!wrote) return { draw: (await _sorteoDrawGet(dk)) || d };
+    if (winner) {
+      const what = kind === 'mid' ? sorteosRules.money(out.amount) + ' del sorteo quincenal del ' + (s.title || key) : 'el 1° premio del ' + (s.title || key) + ' (' + out.prize + ')';
+      const wu = await User.findOne({ id: winner.userId }).select('isBlocked').lean().catch(() => null);
+      try { const body = await renderSystemCommand('/sys_sorteo_winner', SORTEO_WINNER_DEFAULT, { premio: what, ticket: '#' + winner.n }); if (body) await sendNotificationToUsernames(User, [winner.username], '🏆 ¡GANASTE EN EL SORTEO!', body, { url: '/?open=sorteos', kind: 'personal', tag: 'sorteo-' + dk }); } catch (_) {}
+      try { await _emitAdminOnlyChatNote(winner.userId, winner.username, '🏆 GANÓ ' + what + ' con el ticket #' + winner.n + ' (sorteo ' + dk + ').' + (wu && wu.isBlocked ? ' ⚠️ La cuenta HOY está bloqueada: revisar antes de entregar.' : '') + ' ' + (kind === 'mid' ? 'Acreditarlo desde Sorteos → 🎲 Sorteo → 💸 Acreditar (reference fija, nunca paga dos veces).' : 'Coordinar la entrega: titular con DNI y celular verificado. El premio se entrega a mano.')); } catch (_) {}
+    }
+    for (const r of rank || []) { const pz = ((s.prizes || [])[r.pos - 1] || {}).name || ''; try { await _emitAdminOnlyChatNote(r.userId, r.username, '🏅 ' + r.pos + '° premio del ranking del ' + (s.title || key) + ' ' + p.periodKey + (pz ? ' (' + pz + ')' : '') + ' con ' + r.points + ' pts. Coordinar la entrega a mano.'); } catch (_) {} }
+    logger.info(`[sorteos] SORTEO ${dk}: lista ${list.length} · ganador ${winner ? winner.username + ' #' + winner.n : 'ninguno'}`);
+    return { draw: out };
+  } finally { _sorteoLockDrop(lock, owner).catch(() => {}); }
+}
+// Automático: huella del 1° premio FREEZE_H después del cierre y semilla REVEAL_H después de la publicación; quincenales: huella al
+// empezar el día y semilla desde las 20 h. Las mismas reglas que el panel (commitBlock / revealBlock).
+async function _sorteoDrawsAuto(cfg, key, p, now) {
+  const s = cfg[key];
+  if (p.status === 'closed' && !sorteosRules.commitBlock(s, p, 'main', null, now)) {
+    const d = await _sorteoDrawCommit(cfg, key, p, 'main', null, 'automático');
+    if (!d.revealedAt && !sorteosRules.revealBlock(d, p, 'main', null, now)) await _sorteoDrawReveal(cfg, key, p, 'main', null, 'automático');
+  }
+  for (const md of sorteosRules.midDrawDates(s, p, now)) {
+    if (sorteosRules.commitBlock(s, p, 'mid', md.date, now)) continue;
+    const d = await _sorteoDrawCommit(cfg, key, p, 'mid', md.date, 'automático');
+    if (!d.revealedAt && !sorteosRules.revealBlock(d, p, 'mid', md.date, now)) await _sorteoDrawReveal(cfg, key, p, 'mid', md.date, 'automático');
+  }
+}
+// Lo que ve el cliente de un sorteo (semilla sólo después de revelar; el ganador con el nombre tapado salvo que sea él).
+function _sorteoDrawPublic(d, userId) {
+  if (!d) return null;
+  return { kind: d.kind, periodKey: d.periodKey || null, date: d.date || null, total: d.total || 0, count: d.count != null ? d.count : (d.total || 0), seedHash: d.seedHash, eligHash: d.eligHash || null, committedAt: d.committedAt, revealedAt: d.revealedAt || null, seed: d.revealedAt ? d.seed : null, amount: d.amount || null, prize: d.prize || null,
+    winner: d.revealedAt && d.winner ? { n: d.winner.n, name: d.winner.userId === userId ? d.winner.username : sorteosRules.mask(d.winner.username), me: d.winner.userId === userId } : null, note: d.note || null };
+}
+function _sorteoRankPublic(d, userId, period) { if (!d || !d.revealedAt || !Array.isArray(d.rank) || !d.rank.length) return null; return d.rank.map((w) => ({ pos: w.pos, name: w.userId === userId ? w.username : sorteosRules.mask(w.username), points: w.points, me: w.userId === userId, period: period || null })); }
+async function _sorteoTickOne(cfg, key, now, p, owner) {
+  const s = cfg[key];
+  if (p.status === 'soon') return { skipped: 'todavía no empezó', period: p.periodKey };
+  // Publicada la HUELLA del 1° premio el período queda cerrado del todo: ni tickets ni puntos nuevos (sólo sorteos automáticos).
+  if (p.status === 'closed') {
+    const main = await _sorteoDrawGet(sorteosRules.drawKey(key, p.periodKey, 'main', null));
+    if ((main && main.seedHash) || now - p.end > 3 * sorteosRules.DAY) { await _sorteoDrawsAuto(cfg, key, p, now).catch((e) => logger.warn('[sorteos] sorteo auto ' + key + ': ' + e.message)); return { skipped: 'cerrado', period: p.periodKey }; }
+  }
+  const t0 = Date.now(); const until = new Date(Math.min(now.getTime(), p.end.getTime())); const today = sorteosRules.artDay(until);
+  const range = { timestamp: { $gte: p.start, $lte: until } };
+  const [deps, dayAgg, entries, prevScores, tkAgg] = await Promise.all([
+    Transaction.aggregate([{ $match: Object.assign({}, SORTEO_REAL_DEP, range) }, { $group: { _id: '$userId', n: { $sum: 1 }, total: { $sum: '$amount' }, first: { $min: '$timestamp' }, username: { $first: '$username' } } }]),
+    Transaction.aggregate([{ $match: Object.assign({}, SORTEO_REAL_DEP, range) }, { $group: { _id: { u: '$userId', d: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: '-03:00' } } }, total: { $sum: '$amount' } } }]),
+    SorteoEntry.find({ key, joinedAt: { $lte: until } }).select('userId').lean(), // #271b: anotado = antes del cierre (después no cuenta para ese período)
+    SorteoScore.find({ key, periodKey: p.periodKey }).select('userId cum').lean(),
+    SorteoTicket.aggregate([{ $match: { key, periodKey: p.periodKey } }, { $group: { _id: { u: '$userId', r: '$reason' }, n: { $sum: 1 } } }])
+  ]);
+  const cands = deps.filter((d) => d._id && d.username);
+  if (!cands.length) { await _sorteoDrawsAuto(cfg, key, p, now).catch(() => {}); return { candidates: 0, scored: 0, ms: Date.now() - t0, period: p.periodKey }; }
+  const stats = await _sorteoStats(cands.map((d) => d.username), p.start, until);
+  await _sorteoLockRenew('tick', owner, SORTEO_TICK_LOCK_MS);
+  const depDays = new Map(); for (const x of dayAgg) { const u = x._id && x._id.u; if (!u) continue; if (!depDays.has(u)) depDays.set(u, {}); depDays.get(u)[x._id.d] = (depDays.get(u)[x._id.d] || 0) + (Number(x.total) || 0); }
+  const have = new Map(); for (const x of tkAgg) { const u = x._id && x._id.u; if (!u) continue; if (!have.has(u)) have.set(u, { juego: 0, dia: 0, hito: 0 }); have.get(u)[x._id.r] = (have.get(u)[x._id.r] || 0) + (Number(x.n) || 0); }
+  const prev = new Map(prevScores.map((x) => [x.userId, x])); const joined = new Set(entries.map((e) => e.userId));
+  const weeksElapsed = Math.max(1, Math.ceil((until - p.start) / (7 * sorteosRules.DAY)));
+  const ops = []; let issued = 0, i = 0;
+  for (const d of cands) {
+    if (++i % 200 === 0) await _sorteoLockRenew('tick', owner, SORTEO_TICK_LOCK_MS);
+    const st = stats[d.username] || { wagered: 0, bonusGranted: 0 }; const old = prev.get(d._id) || {};
+    // apuesta POR DÍA: diferencia entre los acumulados de 1girox guardados cada día
+    const cum = Object.assign({}, (old.cum && typeof old.cum === 'object') ? old.cum : {}); cum[today] = Math.max(Number(cum[today]) || 0, Math.round(Number(st.wagered) || 0));
+    const days = {}; let last = 0;
+    for (const k2 of Object.keys(cum).sort()) { const v = Math.max(0, Number(cum[k2]) || 0); days[k2] = { wag: Math.max(0, v - last), dep: 0 }; last = Math.max(last, v); }
+    const dd = depDays.get(d._id) || {}; for (const k2 of Object.keys(dd)) { days[k2] = days[k2] || { wag: 0, dep: 0 }; days[k2].dep = dd[k2]; }
+    const pts = sorteosRules.computePoints(s, { days, depositTotal: d.total, bonusGranted: st.bonusGranted, deposits: d.n, missionWeeks: 0, weeksElapsed });
+    // tickets: nunca bajan; se emite la diferencia contra lo que DE VERDAD está emitido (SorteoTicket)
+    const h = have.get(d._id) || { juego: 0, dia: 0, hito: 0 }; const hadTotal = h.juego + h.dia + h.hito;
+    const reasons = []; for (const [cat, r] of [['play', 'juego'], ['days', 'dia'], ['milestones', 'hito']]) { const delta = Math.max(0, pts.tickets[cat] - h[r]); for (let j = 0; j < delta; j++) reasons.push(r); }
+    const tk = { juego: h.juego, dia: h.dia, hito: h.hito };
+    if (reasons.length) {
+      try { await _sorteoIssueTickets(key, p.periodKey, d._id, d.username, reasons, now, hadTotal + 1); issued += reasons.length; for (const r of reasons) tk[r]++; }
+      catch (e) { logger.warn('[sorteos] tickets ' + d.username + ': ' + e.message + ' (la próxima pasada sigue desde lo guardado)'); }
+    }
+    const isJ = joined.has(d._id);
+    ops.push({ updateOne: { filter: { key, periodKey: p.periodKey, userId: d._id }, update: { $set: { username: d.username, points: pts.points, basePts: pts.basePts, dayPts: pts.dayPts, weekPts: pts.weekPts, missionPts: pts.missionPts, realShare: pts.realShare,
+      wagered: pts.wagered, wageredCounted: pts.wageredCounted, deposits: d.n, depositTotal: Math.round(d.total), depositDays: pts.depositDays, activeWeeks: pts.activeWeeks, streakWeeks: pts.streakWeeks, missionWeeks: 0,
+      joined: isJ, eligible: isJ && d.n >= 1, firstDepositAt: d.first, cum, tickets: tk.juego + tk.dia + tk.hito, ticketsPlay: tk.juego, ticketsDays: tk.dia, ticketsMilestones: tk.hito, updatedAt: now } }, upsert: true } });
+  }
+  for (let j = 0; j < ops.length; j += 500) await SorteoScore.bulkWrite(ops.slice(j, j + 500), { ordered: false });
+  await _sorteoDrawsAuto(cfg, key, p, now).catch((e) => logger.warn('[sorteos] sorteo auto ' + key + ': ' + e.message));
+  return { candidates: cands.length, scored: ops.length, tickets: issued, ms: Date.now() - t0, period: p.periodKey, status: p.status };
+}
+// Motor (cada hora). #271b: también el MES QUE CERRÓ del mensual (se puntúa hasta su fin, huella a +6 h, semilla a +48 h de la publicación),
+// respeta el interruptor de adentro SIEMPRE (también desde "Recalcular") y el lock tiene dueño y se renueva mientras corre.
+async function _sorteoTick(opts) {
+  if (_sorteoRunning) return { busy: true };
+  if (!(await _sorteosOn())) return { off: true }; // función apagada ⇒ ni tickets, ni puntos, ni sorteos automáticos
+  const t0 = Date.now(); const owner = await _sorteoLock('tick', SORTEO_TICK_LOCK_MS, { orDone: !!(opts && opts.manual) }); if (!owner) return { busy: true };
+  _sorteoRunning = true; let done = false; // #271d: sólo una pasada REAL y completa deja el lock descansando
+  try {
+    const cfg = await _sorteosCfg(); const now = new Date(); _sorteoDiag.lastTickAt = now;
+    if (!cfg.enabled) return { disabled: true };
+    for (const key of SORTEO_KEYS) {
+      const s = cfg[key]; if (!s.enabled) { _sorteoDiag.runs[key] = { at: now, skipped: 'apagado' }; continue; }
+      if (s.comingSoon) { _sorteoDiag.runs[key] = { at: now, skipped: 'PRÓXIMAMENTE (ni tickets ni sorteos)' }; continue; } // #271c
+      let act; const cur = sorteosRules.periodOf(s, now); const prevP = sorteosRules.prevPeriod(s, now);
+      try {
+        const a = await _sorteoActivate(key, now); act = a.at;
+        // #271d: estuvo apagado (o sin correr) un período ENTERO ⇒ se reinicia la activación: lo que cerró mientras tanto no se sortea solo.
+        if (a.lastOk && [prevP, cur].some((p) => p && p.status === 'closed' && a.lastOk < p.start)) { act = await _sorteoReactivate(key, now, 'automático: sin correr desde ' + a.lastOk.toISOString()); logger.warn(`[sorteos] ${key}: activación reiniciada (sin correr desde ${a.lastOk.toISOString()})`); }
+      } catch (e) { _sorteoDiag.runs[key] = { at: now, error: 'activación: ' + e.message }; _sorteoDiag.lastError = key + ': ' + e.message; continue; }
+      let keyOk = true;
+      for (const [label, p] of [[key + ':prev', prevP], [key, cur]]) {
+        if (!p) continue;
+        if (p.end < act) { _sorteoDiag.runs[label] = { at: now, skipped: 'cerró antes de activar los sorteos', period: p.periodKey }; continue; } // #271c
+        try { _sorteoDiag.runs[label] = Object.assign({ at: now }, await _sorteoTickOne(cfg, key, now, p, owner)); }
+        catch (e) { keyOk = false; _sorteoDiag.runs[label] = { at: now, error: e.message, period: p.periodKey }; _sorteoDiag.lastError = label + ': ' + e.message; logger.warn('[sorteos] ' + label + ': ' + e.message); }
+      }
+      if (keyOk) await _sorteoMarkOk(key, now);
+    }
+    if (!Object.values(_sorteoDiag.runs).some((r) => r && r.error)) _sorteoDiag.lastError = null;
+    _sorteoPubCache.clear(); done = true;
+    return { ok: true };
+  } catch (e) { _sorteoDiag.lastError = e.message; logger.warn('[sorteos] tick: ' + e.message); return { error: e.message }; }
+  finally { _sorteoRunning = false; await _sorteoDiagSave(); if (done) await _sorteoLockRest('tick', owner, t0 + SORTEO_TICK_EVERY_MS); else await _sorteoUnlock('tick', owner); }
+}
+// #271d: al prender "Sorteos visibles en la app" corre una pasada enseguida (sin frenar el guardado).
+let _sorteoKickP = null;
+function _sorteoKick() { _sorteoKickP = Promise.resolve().then(() => _sorteoTick({ manual: true })).catch(() => {}); return _sorteoKickP; }
+function _sorteoKickWait() { return _sorteoKickP || Promise.resolve(); }
+setTimeout(() => { _sorteoTick().catch(() => {}); setInterval(() => { _sorteoTick().catch(() => {}); }, 60 * 60 * 1000); }, 3 * 60 * 1000); // cada hora
+async function _sorteoRankOf(key, periodKey, sc) { if (!sc) return null; const better = await SorteoScore.countDocuments({ key, periodKey, $or: [{ points: { $gt: sc.points } }, { points: sc.points, wagered: { $gt: sc.wagered } }] }); return better + 1; }
+// SORTEO EXTRA: quiénes entran (cargas >= minDeposits; anotados sólo si requireJoin).
+function _sorteoExtraFilter(s, periodKey) { const f = { key: s.key || 'mensual', periodKey, deposits: { $gte: Number(s.extra.minDeposits) || 1 } }; if (s.extra.requireJoin) f.eligible = true; return f; }
+// #271b: lo COMPARTIDO de la pantalla del sorteo (top, conteos) se cachea 60 s por sorteo y período en cada instancia: el refresco de la
+// app cada 5 min de miles de clientes no repite las consultas pesadas. Lo propio de cada cliente (puesto, tickets) sigue en vivo.
+const _sorteoPubCache = new Map();
+async function _sorteoPublicShared(key, s, p) {
+  const ck = key + '|' + p.periodKey; const c = _sorteoPubCache.get(ck); if (c && Date.now() - c.at < 60000) return c.v;
+  const [anotados, participantes, top, tTotal, extraElegibles] = await Promise.all([
+    SorteoEntry.countDocuments({ key }),
+    SorteoScore.countDocuments({ key, periodKey: p.periodKey, points: { $gt: 0 } }),
+    SorteoScore.find({ key, periodKey: p.periodKey, points: { $gt: 0 } }).sort(_sorteoSort).limit(20).select('userId username points wagered joined').lean(),
+    SorteoTicket.countDocuments({ key, periodKey: p.periodKey }),
+    s.extra && s.extra.enabled ? SorteoScore.countDocuments(_sorteoExtraFilter(s, p.periodKey)) : Promise.resolve(0)
+  ]);
+  const v = { anotados, participantes, top, tTotal, extraElegibles }; _sorteoPubCache.set(ck, { at: Date.now(), v }); return v;
+}
+// ---- App: estado de los sorteos para el cliente (ranking tapado, mi puesto, tickets, requisitos, bases)
+app.get('/api/sorteos', authMiddleware, async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (!(await _sorteosOn())) return res.json({ enabled: false, off: true, sorteos: [] }); // la app esconde todo
+    const cfg = await _sorteosCfg(); const now = new Date();
+    if (!cfg.enabled) return res.json({ enabled: false, sorteos: [] });
+    const user = await User.findOne({ id: req.user.userId }).select('id username phone phoneVerified fcmToken fcmTokenContext fcmTokens createdAt').lean();
+    if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+    const hasDep = !!(await Transaction.findOne(Object.assign({ userId: user.id }, SORTEO_REAL_DEP)).select('_id').lean());
+    const entries = await SorteoEntry.find({ userId: user.id }).lean(); const byKey = new Map(entries.map((e) => [e.key, e]));
+    const draws = await _sorteoDrawsAll(); const brand = await _sorteoBrandFor(user);
+    const out = [];
+    for (const key of SORTEO_KEYS) {
+      const s = cfg[key]; if (!s.enabled) continue;
+      const p = sorteosRules.periodOf(s, now); const ent = byKey.get(key) || null;
+      const checks = _sorteoChecksOf(user, ent ? ent.telegramDeclared : false, hasDep); const missing = _sorteoMissing(cfg, checks);
+      const sh = await _sorteoPublicShared(key, s, p); const top = sh.top;
+      const mine = await SorteoScore.findOne({ key, periodKey: p.periodKey, userId: user.id }).lean();
+      const myRank = await _sorteoRankOf(key, p.periodKey, mine && mine.points > 0 ? mine : null);
+      const rows = top.map((r, i) => ({ rank: i + 1, name: r.userId === user.id ? r.username : sorteosRules.mask(r.username), points: r.points, me: r.userId === user.id, joined: !!r.joined }));
+      let near = []; // fuera del top: mis vecinos (2 arriba y 2 abajo)
+      if (mine && mine.points > 0 && !rows.some((r) => r.me)) {
+        const around = await SorteoScore.find({ key, periodKey: p.periodKey, points: { $gt: 0 } }).sort(_sorteoSort).skip(Math.max(0, myRank - 3)).limit(5).select('userId username points joined').lean();
+        near = around.map((r, i) => ({ rank: Math.max(1, myRank - 2) + i, name: r.userId === user.id ? r.username : sorteosRules.mask(r.username), points: r.points, me: r.userId === user.id, joined: !!r.joined }));
+        if (!near.some((r) => r.me)) near.push({ rank: myRank, name: mine.username, points: mine.points, me: true, joined: !!mine.joined });
+      }
+      const [tMine, tList] = await Promise.all([SorteoTicket.countDocuments({ key, periodKey: p.periodKey, userId: user.id }), SorteoTicket.find({ key, periodKey: p.periodKey, userId: user.id }).sort({ n: 1 }).limit(200).select('n reason at').lean()]);
+      const tTotal = Math.max(sh.tTotal, tMine);
+      const third = top[2] || null; const gapTo3 = mine && third && myRank > 3 ? Math.max(0, third.points - mine.points) : null;
+      const mids = sorteosRules.midDrawDates(s, p, now).map((md) => Object.assign({}, md, { draw: _sorteoDrawPublic(draws[sorteosRules.drawKey(key, p.periodKey, 'mid', md.date)], user.id) }));
+      const mainRaw = draws[sorteosRules.drawKey(key, p.periodKey, 'main')]; const mainDraw = _sorteoDrawPublic(mainRaw, user.id);
+      // 2° y 3°: los guardados al revelar (#271b); el mensual muestra los del mes pasado la primera semana del mes.
+      let winners = p.status === 'closed' ? _sorteoRankPublic(mainRaw, user.id) : null; let ek = sorteosRules.extraKey(key, p.periodKey), prevMain = null, draw = null;
+      if (key === 'mensual' && p.prevKey && now - p.start < 7 * sorteosRules.DAY) { const pm = draws[sorteosRules.drawKey(key, p.prevKey, 'main')]; prevMain = _sorteoDrawPublic(pm, user.id); winners = _sorteoRankPublic(pm, user.id, p.prevKey) || winners; ek = sorteosRules.extraKey(key, p.prevKey); }
+      const ex = draws[ek];
+      // #271c: la HUELLA del SORTEO EXTRA, su cantidad y la huella de la lista se ven desde que se publica (no recién al revelar).
+      const extraDraw = ex && ex.seedHash ? { periodKey: ex.periodKey, seedHash: ex.seedHash, eligHash: ex.eligHash || null, count: ex.count || 0, nWinners: ex.nWinners || 0, committedAt: ex.committedAt, revealedAt: ex.revealedAt || null, seed: ex.revealedAt ? ex.seed : null, method: ex.method || null } : null;
+      if (ex && ex.revealedAt) draw = { at: ex.revealedAt, seed: ex.seed, amount: ex.amount, winners: (ex.winners || []).map((w) => ({ name: w.userId === user.id ? w.username : sorteosRules.mask(w.username), me: w.userId === user.id })) };
+      const counts = { anotados: sh.anotados, participantes: sh.participantes, extraWinners: 0, extraElegibles: 0 };
+      if (s.extra && s.extra.enabled) { counts.extraElegibles = sh.extraElegibles; counts.extraWinners = sorteosRules.extraWinners(s.extra, counts.extraElegibles); }
+      out.push({
+        key, title: s.title, emoji: s.emoji, status: p.status, comingSoon: !!s.comingSoon, periodKey: p.periodKey, start: p.start, end: p.end, publishAt: p.publishAt, revealAt: p.revealAt,
+        startsInMs: Math.max(0, p.start - now), endsInMs: Math.max(0, p.end - now), prizes: s.prizes, extra: s.extra && s.extra.enabled ? s.extra : null,
+        rules: { pts: s.pts, ptsPer: s.ptsPer, dayCapArs: s.dayCapArs || 0, dayDepositMin: s.dayDepositMin || 0, dayDepositPts: s.dayDepositPts || 0, weekActiveDays: s.weekActiveDays || 0, weekPts: s.weekPts || 0, missionWeekPct: 0, tickets: s.tickets, milestones: s.milestones, text: sorteosRules.rulesText(s) },
+        tickets: { total: tTotal, mine: tMine, list: tList.map((t) => ({ n: t.n, reason: t.reason, at: t.at })), chance: tTotal ? tMine / tTotal : 0 },
+        draws: { main: mainDraw, mid: mids, prevMain }, near, counts,
+        me: { joined: !!ent, joinedAt: ent ? ent.joinedAt : null, checks, missing, canJoin: !ent && !missing.length && p.status !== 'closed', points: mine ? mine.points : 0, rank: myRank, wagered: mine ? mine.wagered : 0, eligible: !!(mine && mine.eligible), gapTo3, deposits: mine ? mine.deposits : 0, depositDays: mine ? mine.depositDays || 0 : 0, activeWeeks: mine ? mine.activeWeeks || 0 : 0, streakWeeks: mine ? mine.streakWeeks || 0 : 0, ticketsPlay: mine ? mine.ticketsPlay || 0 : 0, ticketsDays: mine ? mine.ticketsDays || 0 : 0, ticketsMilestones: mine ? mine.ticketsMilestones || 0 : 0, weekPts: mine ? mine.weekPts || 0 : 0, breakdown: mine ? { basePts: mine.basePts, dayPts: mine.dayPts, missionPts: mine.missionPts, realShare: mine.realShare, deposits: mine.deposits } : null },
+        top: rows, winners, draw, extraDraw, terms: sorteosRules.terms(cfg, key, now, brand)
+      });
+    }
+    res.json({ enabled: true, now: now.toISOString(), requirements: cfg.requirements, communityUrl: '/go/comunidad', brand, sorteos: out });
+  } catch (e) { logger.error('[sorteos] GET: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/sorteos/:key/join', authMiddleware, _sorteoGate, async (req, res) => {
+  try {
+    const key = String(req.params.key || ''); if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+    const cfg = await _sorteosCfg(); if (!cfg.enabled || !cfg[key].enabled) return res.status(400).json({ error: 'Este sorteo no está activo.' });
+    if (cfg[key].comingSoon) return res.status(400).json({ error: 'Este sorteo está PRÓXIMAMENTE: te avisamos apenas abra la inscripción.' });
+    const p = sorteosRules.periodOf(cfg[key], new Date());
+    if (p.status === 'closed') return res.status(400).json({ error: 'Este sorteo ya cerró: la inscripción terminó el ' + sorteosRules.fmtDay(p.end) + '.' }); // #271b
+    const user = await User.findOne({ id: req.user.userId }).select('id username phone phoneVerified fcmToken fcmTokenContext fcmTokens isBlocked createdAt').lean();
+    if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+    if (user.isBlocked) return res.status(403).json({ error: 'Tu cuenta no puede participar.' });
+    const hasDep = !!(await Transaction.findOne(Object.assign({ userId: user.id }, SORTEO_REAL_DEP)).select('_id').lean());
+    const community = !!(req.body && (req.body.telegram === true || req.body.community === true));
+    const checks = _sorteoChecksOf(user, community, hasDep); const missing = _sorteoMissing(cfg, checks);
+    if (missing.length) { const names = { app: 'instalar la app', notif: 'activar las notificaciones', telegram: 'unirte a nuestra Comunidad', phone: 'verificar tu número de celular en el Perfil', deposit: 'hacer al menos una carga', week: 'tener la cuenta hace al menos ' + SORTEO_WEEK_DAYS + ' días (seguridad)' }; return res.status(400).json({ error: 'Te falta: ' + missing.map((m) => names[m]).join(', ') + '.', checks, missing }); }
+    const ent = await SorteoEntry.findOneAndUpdate({ userId: user.id, key }, { $setOnInsert: { id: uuidv4(), username: user.username, joinedAt: new Date(), checks, source: 'app' }, $set: { telegramDeclared: community } }, { upsert: true, new: true }).lean();
+    await SorteoScore.updateMany({ key, periodKey: p.periodKey, userId: user.id }, [{ $set: { joined: true, eligible: { $gte: ['$deposits', 1] } } }]).catch(() => {});
+    logger.info(`[sorteos] ${user.username} se anotó en ${key}`);
+    res.json({ success: true, joinedAt: ent.joinedAt });
+  } catch (e) { if (e && e.code === 11000) return res.json({ success: true }); logger.error('[sorteos] join: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Foto de un premio subida a mano desde el panel (en la base: en AWS hay varias instancias y el disco no se comparte).
+app.get('/api/sorteos/img/:id', _sorteoGate, async (req, res) => {
+  try {
+    const id = String(req.params.id || ''); if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) return res.status(404).end();
+    const im = await SorteoImage.findOne({ id }).lean(); if (!im || !im.data) return res.status(404).end();
+    res.setHeader('Content-Type', im.mime); res.setHeader('Cache-Control', 'public, max-age=86400, immutable'); res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(Buffer.from(im.data.buffer ? im.data.buffer : im.data));
+  } catch (e) { res.status(500).end(); }
+});
+// ---- Panel: config + anotados + ranking (nombres completos) + tickets + sorteos + SORTEO EXTRA + pagos. NUNCA la semilla antes de revelar.
+app.get('/api/admin/sorteos', authMiddleware, adminMiddleware, _sorteoGate, async (req, res) => {
+  try {
+    const cfg = await _sorteosCfg(); const now = new Date(); const draws = await _sorteoDrawsAll();
+    const out = {};
+    for (const key of SORTEO_KEYS) {
+      const s = cfg[key]; const p = sorteosRules.periodOf(s, now); const prevP = sorteosRules.prevPeriod(s, now);
+      const [entries, ranking, participantes, elig] = await Promise.all([
+        SorteoEntry.find({ key }).sort({ joinedAt: -1 }).limit(1000).lean(),
+        SorteoScore.find({ key, periodKey: p.periodKey, points: { $gt: 0 } }).sort(_sorteoSort).limit(300).lean(),
+        SorteoScore.countDocuments({ key, periodKey: p.periodKey, points: { $gt: 0 } }),
+        s.extra && s.extra.enabled ? SorteoScore.countDocuments(_sorteoExtraFilter(s, p.periodKey)) : Promise.resolve(0)
+      ]);
+      let extra = null;
+      if (s.extra && s.extra.enabled) {
+        const candsOf = async (pk) => (await SorteoScore.find(_sorteoExtraFilter(s, pk)).sort({ deposits: -1, depositTotal: -1 }).limit(500).select('userId username deposits depositTotal joined').lean()).map((c) => ({ userId: c.userId, username: c.username, deposits: c.deposits, depositTotal: c.depositTotal, joined: !!c.joined }));
+        const cur = await candsOf(p.periodKey); const prev = prevP ? await candsOf(prevP.periodKey) : [];
+        const blk = (pp) => { const d = draws[sorteosRules.extraKey(key, pp.periodKey)]; return { commit: d && d.seedHash ? null : sorteosRules.commitBlock(s, pp, 'main', null, now), reveal: d && d.seedHash && !d.revealedAt ? sorteosRules.revealBlock(d, pp, 'extra', null, now) : null }; };
+        extra = { rules: s.extra, who: sorteosRules.extraWho(s.extra, sorteosRules.extraSpan(key)), current: { periodKey: p.periodKey, status: p.status, count: cur.length, winners: sorteosRules.extraWinners(s.extra, cur.length), candidates: cur, draw: _sorteoNoSeed(draws[sorteosRules.extraKey(key, p.periodKey)]), blocked: blk(p) },
+          prev: prevP ? { periodKey: prevP.periodKey, count: prev.length, winners: sorteosRules.extraWinners(s.extra, prev.length), candidates: prev, draw: _sorteoNoSeed(draws[sorteosRules.extraKey(key, prevP.periodKey)]), blocked: blk(prevP) } : null };
+      }
+      const scByUser = new Map((await SorteoScore.find({ key, periodKey: p.periodKey, userId: { $in: entries.map((e) => e.userId) } }).select('userId points deposits depositTotal wagered eligible').lean()).map((x) => [x.userId, x]));
+      const [tTotal, tByReason, tLast, t7] = await Promise.all([SorteoTicket.countDocuments({ key, periodKey: p.periodKey }), SorteoTicket.aggregate([{ $match: { key, periodKey: p.periodKey } }, { $group: { _id: '$reason', n: { $sum: 1 } } }]), SorteoTicket.find({ key, periodKey: p.periodKey }).sort({ n: -1 }).limit(60).select('n username reason at').lean(), SorteoTicket.countDocuments({ key, periodKey: p.periodKey, at: { $gte: new Date(now.getTime() - 7 * sorteosRules.DAY) } })]);
+      const mids = sorteosRules.midDrawDates(s, p, now).map((md) => Object.assign({}, md, { draw: _sorteoNoSeed(draws[sorteosRules.drawKey(key, p.periodKey, 'mid', md.date)] || null) }));
+      out[key] = {
+        period: { key: p.periodKey, start: p.start, end: p.end, publishAt: p.publishAt, revealAt: p.revealAt, status: p.status, prevKey: prevP ? prevP.periodKey : null },
+        tickets: { total: tTotal, last7: t7, byReason: Object.fromEntries(tByReason.map((r) => [r._id, r.n])), last: tLast },
+        mainDraw: _sorteoNoSeed(draws[sorteosRules.drawKey(key, p.periodKey, 'main')] || null), prevMainDraw: prevP ? _sorteoNoSeed(draws[sorteosRules.drawKey(key, prevP.periodKey, 'main')] || null) : null, midDraws: mids,
+        counts: { anotados: entries.length, participantes, anotadosConPuntos: ranking.filter((r) => r.joined).length, extraElegibles: elig, extraGanadores: sorteosRules.extraWinners(s.extra, elig) },
+        anotados: entries.map((e) => { const sc = scByUser.get(e.userId); return { id: e.id, userId: e.userId, username: e.username, joinedAt: e.joinedAt, checks: e.checks, telegram: !!e.telegramDeclared, points: sc ? sc.points : 0, deposits: sc ? sc.deposits : 0, depositTotal: sc ? sc.depositTotal : 0, wagered: sc ? sc.wagered : 0, eligible: !!(sc && sc.eligible) }; }),
+        ranking: ranking.map((r, i) => ({ rank: i + 1, userId: r.userId, username: r.username, points: r.points, basePts: r.basePts, dayPts: r.dayPts, weekPts: r.weekPts || 0, missionPts: r.missionPts, tickets: r.tickets || 0, activeWeeks: r.activeWeeks || 0, wagered: r.wagered, wageredCounted: r.wageredCounted || 0, realShare: r.realShare, deposits: r.deposits, depositTotal: r.depositTotal, depositDays: r.depositDays, missionWeeks: r.missionWeeks, joined: r.joined, eligible: r.eligible, updatedAt: r.updatedAt })),
+        extra
+      };
+    }
+    res.json({ config: cfg, diag: _sorteoDiag, now, canEdit: _isGeneralAdminReq(req), activation: await _sorteoActDoc().catch(() => ({})), times: { extraMethod: sorteosRules.EXTRA_METHOD, freezeH: sorteosRules.FREEZE_H, revealH: sorteosRules.REVEAL_H, minGapH: sorteosRules.MIN_GAP_H, midRevealHour: sorteosRules.MID_REVEAL_HOUR }, nudgeLast: await getConfig('sorteonudgelast', null), sorteos: out });
+  } catch (e) { logger.error('[sorteos] admin GET: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.put('/api/admin/sorteos', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try {
+    let cur; try { cur = await _sorteosCfgStrict(); } catch (e) { logger.error('[sorteos] PUT: no se pudo leer la config: ' + e.message); return res.status(503).json({ error: 'No se pudo leer la configuración actual de los sorteos: no se guardó nada. Probá de nuevo en un minuto.' }); }
+    const b = (req.body && req.body.config) || req.body || {};
+    const merged = sorteosRules.normalize(Object.assign({}, cur, b, { requirements: Object.assign({}, cur.requirements, b.requirements || {}), payout: Object.assign({}, cur.payout, b.payout || {}), nudge: Object.assign({}, cur.nudge, b.nudge || {}), mensual: Object.assign({}, cur.mensual, b.mensual || {}), gran: Object.assign({}, cur.gran, b.gran || {}) }));
+    for (const k of SORTEO_KEYS) if (b[k] && b[k].extra) merged[k].extra = Object.assign({}, cur[k].extra, b[k].extra);
+    if (!/^\d{4}-\d{2}$/.test(String(merged.mensual.startMonth || ''))) return res.status(400).json({ error: 'Mes de inicio del mensual: AAAA-MM' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(merged.gran.start || '')) || !/^\d{4}-\d{2}-\d{2}$/.test(String(merged.gran.end || '')) || merged.gran.end < merged.gran.start) return res.status(400).json({ error: 'Fechas del Gran Sorteo: AAAA-MM-DD, fin después del inicio' });
+    // #271b: el período del Gran Sorteo ES "inicio_fin": cambiar las fechas con tickets emitidos dejaría huérfanos esos tickets y puntos.
+    if (merged.gran.start !== cur.gran.start || merged.gran.end !== cur.gran.end) {
+      const pk = sorteosRules.periodOf(cur.gran, new Date()).periodKey; const n = await SorteoTicket.countDocuments({ key: 'gran', periodKey: pk });
+      if (n > 0) return res.status(400).json({ error: 'No se pueden cambiar las fechas del Gran Sorteo: el período ' + pk + ' ya tiene ' + n + ' tickets emitidos (quedarían huérfanos, igual que los puntos). Las fechas se eligen antes de que empiece.' });
+    }
+    for (const k of SORTEO_KEYS) if (b[k] && b[k].publishHour !== undefined) { const h = Number(b[k].publishHour); if (!Number.isInteger(h) || h < 0 || h > 23) return res.status(400).json({ error: 'Hora de publicación del ' + merged[k].title + ': un número entero de 0 a 23.' }); } // #271c
+    for (const k of SORTEO_KEYS) { const e = merged[k].extra; if (!(Number(e.amount) >= 0) || Number(e.amount) > 10000000 || !(Number(e.winners) >= 0) || Number(e.winners) > 500) return res.status(400).json({ error: 'SORTEO EXTRA del ' + merged[k].title + ': monto hasta $10.000.000 y hasta 500 ganadores.' }); }
+    await Config.set('sorteos', merged, req.user.username); _sorteoPubCache.clear();
+    if (merged.enabled && !cur.enabled) _sorteoKick(); // #271d
+    logger.info(`[sorteos] config guardada por ${req.user.username}`);
+    res.json({ success: true, config: merged });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/sorteos/prize-image', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try {
+    const key = String((req.body && req.body.key) || ''); const pos = Number(req.body && req.body.pos);
+    if (!SORTEO_KEYS.includes(key) || !(pos >= 1 && pos <= 3)) return res.status(400).json({ error: 'Premio inválido' });
+    const m = String((req.body && req.body.dataUrl) || '').match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return res.status(400).json({ error: 'Mandá una foto JPG, PNG o WEBP.' });
+    const buf = Buffer.from(m[2], 'base64'); if (!buf.length || buf.length > 600 * 1024) return res.status(400).json({ error: 'La foto tiene que pesar hasta 600 KB (achicala antes de subirla).' });
+    let cfg; try { cfg = await _sorteosCfgStrict(); } catch (e) { return res.status(503).json({ error: 'No se pudo leer la configuración actual de los sorteos: no se guardó la foto. Probá de nuevo en un minuto.' }); }
+    const id = uuidv4();
+    await SorteoImage.create({ id, key, pos, mime: m[1], data: buf, size: buf.length, uploadedBy: req.user.username });
+    const prev = String((cfg[key].prizes[pos - 1] || {}).img || '');
+    cfg[key].prizes[pos - 1] = Object.assign({}, cfg[key].prizes[pos - 1], { img: '/api/sorteos/img/' + id });
+    await Config.set('sorteos', cfg, req.user.username); _sorteoPubCache.clear();
+    const pm = prev.match(/^\/api\/sorteos\/img\/([A-Za-z0-9-]+)$/); if (pm && pm[1] !== id) SorteoImage.deleteOne({ id: pm[1] }).catch(() => {});
+    logger.info(`[sorteos] ${req.user.username} subió la foto del premio ${key}#${pos} (${Math.round(buf.length / 1024)} KB)`);
+    res.json({ success: true, url: '/api/sorteos/img/' + id });
+  } catch (e) { logger.error('[sorteos] prize-image: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/sorteos/recalc', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try {
+    if (_sorteoRunning) return res.status(409).json({ error: 'Ya se está recalculando: esperá un minuto.' });
+    const r = await _sorteoTick({ manual: true });
+    if (r && r.disabled) return res.status(400).json({ error: 'Los sorteos están apagados ("Sorteos visibles en la app"): no se recalcula.' });
+    if (r && r.busy) return res.status(409).json({ error: 'Otra instancia está recalculando: esperá un minuto.' });
+    res.json({ success: true, diag: _sorteoDiag });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Tickets de un cliente o un número (buscador del panel)
+app.get('/api/admin/sorteos/:key/tickets', authMiddleware, adminMiddleware, _sorteoGate, async (req, res) => {
+  try {
+    const key = String(req.params.key || ''); if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+    const cfg = await _sorteosCfg(); const periodKey = String(req.query.periodKey || sorteosRules.periodOf(cfg[key], new Date()).periodKey);
+    const q = String(req.query.u || '').trim(); const f = { key, periodKey }; if (q) { if (/^\d+$/.test(q)) f.n = Number(q); else f.username = new RegExp('^' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); }
+    const list = await SorteoTicket.find(f).sort({ n: 1 }).limit(500).select('n username userId reason at').lean();
+    res.json({ success: true, periodKey, total: await SorteoTicket.countDocuments({ key, periodKey }), list });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Sorteo del 1° premio / quincenal: 1) publicar la huella (commit) · 2) revelar la semilla (reveal). #271b: nunca antes de tiempo (sin
+// "adelantar"); el mensual acepta el mes que cerró (`periodKey`).
+app.post('/api/admin/sorteos/:key/draw/:step', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try {
+    const key = String(req.params.key || ''), step = String(req.params.step || ''); if (!SORTEO_KEYS.includes(key) || !['commit', 'reveal'].includes(step)) return res.status(404).json({ error: 'Sorteo inexistente' });
+    const cfg = await _sorteosCfg(); const s = cfg[key]; const b = req.body || {}; const kind = b.kind === 'mid' ? 'mid' : 'main'; const date = kind === 'mid' ? String(b.date || '') : null; const now = new Date();
+    if (kind === 'mid' && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: 'Fecha del sorteo quincenal: AAAA-MM-DD' });
+    const p = await _sorteoPeriodFor(s, b.periodKey ? String(b.periodKey) : '', now); if (!p) return res.status(400).json({ error: 'Período inexistente para este sorteo (o anterior al inicio / a la activación de los sorteos).' });
+    if (step === 'commit') {
+      const cur = await _sorteoDrawGet(sorteosRules.drawKey(key, p.periodKey, kind, date)); if (cur && cur.seedHash) return res.json({ success: true, draw: _sorteoNoSeed(cur) });
+      if (s.comingSoon || !s.enabled) return res.status(400).json({ error: 'El sorteo está apagado o en PRÓXIMAMENTE: no se publica la huella.' }); // #271c
+      const why = sorteosRules.commitBlock(s, p, kind, date, now); if (why) return res.status(400).json({ error: why });
+      return res.json({ success: true, draw: _sorteoNoSeed(await _sorteoDrawCommit(cfg, key, p, kind, date, req.user.username)) });
+    }
+    const r = await _sorteoDrawReveal(cfg, key, p, kind, date, req.user.username); if (r.blocked) return res.status(400).json({ error: r.blocked });
+    res.json({ success: true, draw: r.draw });
+  } catch (e) { logger.error('[sorteos] draw/' + req.params.step + ': ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// SORTEO EXTRA (#939/#969 → #271b): también con HUELLA. 1) commit: con el período CERRADO congela la lista de los que cargaron
+// >= minDeposits veces (sin cuentas excluidas) y publica la huella de la semilla. 2) reveal (>= MIN_GAP_H después): mezcla determinista
+// SHA-256 de esa lista y salen los ganadores. Una sola vez: no se repite (ni antes de pagar).
+app.post('/api/admin/sorteos/:key/draw-extra', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try {
+    const key = String(req.params.key || ''); if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+    const cfg = await _sorteosCfg(); const s = cfg[key]; if (!s.extra || !s.extra.enabled) return res.status(400).json({ error: 'Este sorteo no tiene SORTEO EXTRA activo.' });
+    const b = req.body || {}; const now = new Date(); const step = ['reveal', 'discard'].includes(b.step) ? b.step : 'commit';
+    const p = await _sorteoPeriodFor(s, b.periodKey ? String(b.periodKey) : '', now); if (!p) return res.status(400).json({ error: 'Período inexistente para este sorteo (o anterior al inicio / a la activación de los sorteos).' });
+    const ek = sorteosRules.extraKey(key, p.periodKey); const cur = await _sorteoDrawGet(ek);
+    const oldMethod = !!(cur && cur.seedHash && cur.method !== sorteosRules.EXTRA_METHOD);
+    // #271d: DESCARTAR una huella publicada con una versión anterior del método — SÓLO si no se reveló ni se acreditó nada.
+    if (step === 'discard') {
+      if (!cur || !cur.seedHash) return res.status(404).json({ error: 'No hay huella publicada para ese período.' });
+      if (cur.revealedAt) return res.status(400).json({ error: 'Ese sorteo ya se reveló: no se descarta.' });
+      if (!oldMethod) return res.status(400).json({ error: 'Sólo se descartan huellas publicadas con una versión anterior del sistema.' });
+      if (Object.keys(cur.paid || {}).length || Object.keys(cur.credited || {}).length) return res.status(400).json({ error: 'Ese sorteo tiene premios acreditados: no se descarta.' });
+      const r = await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY, ['value.' + ek + '.revealedAt']: null, ['value.' + ek + '.seedHash']: cur.seedHash, ['value.' + ek + '.method']: cur.method }, { $unset: { ['value.' + ek]: '' }, $set: { updatedAt: new Date() } });
+      if (!r || !r.matchedCount) return res.status(409).json({ error: 'El registro cambió: recargá la sección.' });
+      logger.warn(`[sorteos] SORTEO EXTRA ${ek}: huella vieja (${cur.method}) DESCARTADA por ${req.user.username}`); _sorteoPubCache.clear();
+      return res.json({ success: true, discarded: true });
+    }
+    if (step === 'commit') {
+      if (cur && cur.seedHash) return res.status(400).json({ error: 'La huella del ' + (s.extra.title || 'SORTEO EXTRA') + ' de ' + p.periodKey + ' ya está publicada: no se repite.' });
+      if (s.comingSoon || !s.enabled) return res.status(400).json({ error: 'El sorteo está apagado o en PRÓXIMAMENTE: no se publica la huella.' }); // #271c
+      const why = sorteosRules.commitBlock(s, p, 'main', null, now); if (why) return res.status(400).json({ error: why });
+      const cands0 = await SorteoScore.find(_sorteoExtraFilter(s, p.periodKey)).select('userId username deposits').lean();
+      const whyX = await _sorteoBadWhy(cands0.map((c) => c.userId));
+      const list = cands0.filter((c) => !whyX.has(c.userId)).sort((a, c) => (a.userId < c.userId ? -1 : 1)).map((c) => [c.userId, c.username]);
+      const n = sorteosRules.extraWinners(s.extra, list.length);
+      if (!n) return res.status(400).json({ error: 'Nadie llegó a ' + (Number(s.extra.minDeposits) || 1) + ' cargas en ' + p.periodKey + ' (' + list.length + ' cumplen): no hay sorteo.' });
+      const seed = sorteosRules.newSeed(); const seedHash = sorteosRules.commitHash(seed); const frozenKey = _sorteoFrozenKey(ek, seedHash);
+      await _sorteoFrozenSave(frozenKey, list);
+      // #271c: la huella de la lista va sobre `idHash(userId)` (lo que la app ve en "ver lista"), no sobre los userId.
+      const d = { kind: 'extra', key, periodKey: p.periodKey, committedAt: now.toISOString(), by: req.user.username, seed, seedHash, count: list.length, eligHash: sorteosRules.listHash(list.map((x) => sorteosRules.idHash(x[0], ek + '|' + seed))), frozenKey, nWinners: n,
+        excluded: _sorteoExcludedList(whyX, new Map(cands0.map((c) => [c.userId, c.username]))), excludedCount: whyX.size, minDeposits: Number(s.extra.minDeposits) || 1, amount: Number(s.extra.amount) || 0, title: s.extra.title || 'SORTEO EXTRA', revealedAt: null, winners: [], method: sorteosRules.EXTRA_METHOD };
+      if (!(await _sorteoDrawSaveIf(ek, d, { ['value.' + ek]: { $exists: false } }))) return res.status(409).json({ error: 'Otro admin acaba de publicar la huella de ese período: recargá la sección.' });
+      logger.info(`[sorteos] SORTEO EXTRA ${ek}: huella publicada · ${list.length} participantes · ${n} premios (${req.user.username})`);
+      return res.json({ success: true, draw: _sorteoNoSeed(d) });
+    }
+    const why = sorteosRules.revealBlock(cur, p, 'extra', null, now); if (why) return res.status(400).json({ error: why });
+    if (cur.revealedAt) return res.json({ success: true, draw: cur });
+    if (oldMethod) return res.status(409).json({ error: 'La huella de este SORTEO EXTRA se publicó con una versión anterior del sistema: reiniciá ese sorteo ("Descartar huella vieja") y volvé a publicarla.', code: 'OLD_METHOD' });
+    const lock = 'reveal-' + ek; const owner = await _sorteoLock(lock, 10 * 60000); if (!owner) return res.status(409).json({ error: 'Se está sorteando ahora mismo.' });
+    try {
+      const d = (await _sorteoDrawGet(ek)) || cur; if (d.revealedAt) return res.json({ success: true, draw: d });
+      const list = await _sorteoFrozenGet(d.frozenKey);
+      if (!list || sorteosRules.listHash(list.map((x) => sorteosRules.idHash(x[0], ek + '|' + d.seed))) !== d.eligHash) throw new Error('lista congelada faltante o distinta de su huella (' + ek + ')');
+      const arr = sorteosRules.extraShuffle(list, d.seed, ek); // #271c: sha256(semilla|sorteo|shuffle), NO sha256(semilla) (= la huella pública)
+      const winners = arr.slice(0, d.nWinners).map((w) => ({ userId: w[0], username: w[1], amount: Number(d.amount) || 0 }));
+      const out = Object.assign({}, d, { revealedAt: new Date().toISOString(), revealedBy: req.user.username, at: new Date().toISOString(), winners });
+      if (!(await _sorteoDrawSaveIf(ek, out, { ['value.' + ek + '.revealedAt']: null }))) return res.json({ success: true, draw: await _sorteoDrawGet(ek) });
+      logger.info(`[sorteos] SORTEO EXTRA ${ek}: ${winners.length} ganadores de ${list.length} (semilla ${d.seed}) por ${req.user.username}`);
+      const what = sorteosRules.money(out.amount) + ' del ' + out.title + ' (' + (s.title || key) + ' ' + p.periodKey + ')';
+      for (const w of winners) {
+        try { await _emitAdminOnlyChatNote(w.userId, w.username, '🎁 GANÓ ' + what + '. Acreditarlo desde Sorteos → 🎁 ' + out.title + ' → 💸 Acreditar (reference fija: nunca paga dos veces). Sorteo revelado por ' + req.user.username + '.'); } catch (_) {}
+        try { const body = await renderSystemCommand('/sys_sorteo_winner', SORTEO_WINNER_DEFAULT, { premio: what, ticket: '' }); if (body) await sendNotificationToUsernames(User, [w.username], '🎉 ¡Saliste sorteado!', body, { url: '/?open=sorteos', kind: 'personal', tag: 'sorteo-extra-' + ek }); } catch (_) {}
+      }
+      _sorteoPubCache.clear();
+      res.json({ success: true, draw: out });
+    } finally { _sorteoLockDrop(lock, owner).catch(() => {}); }
+  } catch (e) { logger.error('[sorteos] draw-extra: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Transaction del premio: UNA por reference, con id FIJO `srt-<ref>` (índice único de Transaction.id) ⇒ dos intentos nunca crean dos;
+// el E11000 es "ya existe". Si no se puede crear, TIRA: quien llama no marca `paid` (#271c/#271d).
+async function _sorteoPrizeTx(o) {
+  const id = 'srt-' + o.ref;
+  const ex = await Transaction.findOne({ $or: [{ id }, { type: 'bonus', 'metadata.sorteoRef': o.ref }] }).select('id').lean(); if (ex) return ex;
+  const gm = _giftMeta(o.credit || {});
+  try {
+    const tx = await Transaction.create({ id, type: 'bonus', userId: o.user.id, username: o.user.username, amount: o.amount, description: 'Premio del ' + o.label, adminId: o.admin.userId, adminUsername: o.admin.username, adminRole: o.admin.role || 'admin', transactionId: o.txId || null, status: 'completed',
+      metadata: Object.assign({ source: 'sorteo_prize', sorteoRef: o.ref, sorteo: o.key, periodKey: o.periodKey, kind: o.kind, date: o.date || null, duplicate: !!(o.credit && o.credit.duplicate), rolloverApplied: Number(o.credit && o.credit.rolloverApplied) || 0 }, gm.metadata || {}), timestamp: new Date() });
+    if (!tx) throw new Error('Transaction.create sin resultado'); return tx;
+  } catch (e) { if (e && e.code === 11000) return { id }; throw e; }
+}
+// PAGO de un premio en PLATA (SORTEO EXTRA o quincenal) — reference FIJA por premio ⇒ un reintento / doble click / dos admins nunca
+// pagan dos veces (1girox devuelve duplicate con la misma reference). Pasos (#271d):
+//   1) creditGift con el rollover PROPIO de los premios (`payout.rolloverX`, `ignoreGlobalRollover`: el global no lo pisa);
+//   2) marca `credited.<userId>` en el acta ANTES de la Transaction: un reintento NO vuelve a llamar a creditGift (con rollover > 0 un
+//      reintento podía ir por otra rama — unificar / depósito / bono sin rollover — con otro payload para la misma reference);
+//   3) Transaction del premio (id fijo); 4) marca `paid.<userId>` condicional (sigue siendo el ganador y no estaba marcado).
+// Cualquier falla después de acreditar ⇒ 502 "reintentá" + `payErr` (nunca un 500 mudo). El aviso al cliente sale cuando ESTA llamada
+// escribió `paid`, con la nota del rollover REAL.
+app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  const key = String(req.params.key || ''); const b = req.body || {};
+  if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+  const kind = b.kind === 'mid' ? 'mid' : 'extra'; const periodKey = String(b.periodKey || ''); const date = kind === 'mid' ? String(b.date || '') : null; const userId = String(b.userId || '');
+  if (!periodKey || !userId || (kind === 'mid' && !/^\d{4}-\d{2}-\d{2}$/.test(date))) return res.status(400).json({ error: 'Faltan datos del premio' });
+  const dk = kind === 'mid' ? sorteosRules.drawKey(key, periodKey, 'mid', date) : sorteosRules.extraKey(key, periodKey);
+  const ref = sorteosRules.prizeRef(key, periodKey, kind, date, userId);
+  const owner = await _sorteoLock('pay-' + ref, 6 * 60000); if (!owner) return res.status(409).json({ error: 'Ese premio se está acreditando ahora: esperá unos minutos.' });
+  try {
+    const d = await _sorteoDrawGet(dk); if (!d || !d.revealedAt) return res.status(404).json({ error: 'No hay sorteo revelado para ese premio.' });
+    let amount = 0;
+    if (kind === 'mid') { if (!d.winner || d.winner.userId !== userId) return res.status(400).json({ error: 'Ese cliente no es el ganador de ese quincenal.' }); amount = Number(d.amount) || 0; }
+    else { const w = (d.winners || []).find((x) => x.userId === userId); if (!w) return res.status(400).json({ error: 'Ese cliente no salió sorteado.' }); amount = Number(w.amount) || 0; }
+    if (!(amount > 0)) return res.status(400).json({ error: 'El premio no tiene monto en plata.' });
+    const cfg = await _sorteosCfg(); const s = cfg[key] || {};
+    const label = kind === 'mid' ? 'sorteo quincenal del ' + date + ' (' + (s.title || key) + ')' : (d.title || 'SORTEO EXTRA') + ' (' + (s.title || key) + ' ' + periodKey + ')';
+    const user = await User.findOne({ id: userId }).select('id username isBlocked').lean();
+    const txArgs = (credit, txId) => ({ user, amount, label, ref, key, periodKey, kind, date, credit, txId, admin: req.user });
+    if (d.paid && d.paid[userId]) { // ya marcado: si falta su Transaction (corte viejo), se crea ahora
+      const pd = d.paid[userId]; let txMissing = false;
+      if (user) { try { await _sorteoPrizeTx(txArgs({ duplicate: !!pd.duplicate, rolloverApplied: pd.rolloverApplied }, pd.txId)); } catch (e) { txMissing = true; logger.warn('[sorteos] Transaction del premio ' + ref + ': ' + e.message); } }
+      return res.json({ success: true, alreadyPaid: true, paid: pd, txMissing });
+    }
+    if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+    const markErr = async (err) => { try { await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $set: { ['value.' + dk + '.payErr.' + userId]: { at: new Date().toISOString(), by: req.user.username, error: String(err).slice(0, 200), ref } } }); } catch (_) {} };
+    const retry = (what) => res.status(502).json({ error: what + ' Reintentá: usa la MISMA referencia y no vuelve a acreditar.', ref });
+    const who = kind === 'mid' ? { ['value.' + dk + '.winner.userId']: userId } : { ['value.' + dk + '.winners.userId']: userId };
+    const prev = d.credited && d.credited[userId]; let credit;
+    if (prev) { // ya acreditado en 1girox en un intento anterior: NO se vuelve a llamar a creditGift
+      credit = { success: true, duplicate: true, creditedAs: prev.creditedAs || null, rolloverApplied: Number(prev.rolloverApplied) || 0, mergedOld: prev.mergedOld || null, data: { transfer_id: prev.txId || null } };
+      logger.info(`[sorteos] premio ${ref}: ya acreditado el ${prev.at} — sólo se registra y se marca`);
+    } else {
+      if (user.isBlocked) return res.status(400).json({ error: 'La cuenta está bloqueada: no se acredita.' });
+      try { credit = await girox.creditGift(user.username, amount, { rolloverX: (cfg.payout && cfg.payout.rolloverX) || 0, ignoreGlobalRollover: true, reference: ref, description: 'REGALO — Premio del ' + label }); }
+      catch (e) { credit = { success: false, error: e.message }; }
+      if (!credit || !credit.success) {
+        const err = String((credit && credit.error) || 'sin respuesta').slice(0, 200); await markErr(err);
+        logger.error(`[sorteos] PAGO FALLÓ ${ref} ${user.username} $${amount}: ${err}`);
+        return retry('No se pudo confirmar la acreditación (' + err + ').');
+      }
+      const cr = { at: new Date().toISOString(), amount, ref, creditedAs: credit.creditedAs || credit.via || null, rolloverApplied: Number(credit.rolloverApplied) || 0, mergedOld: credit.mergedOld || null, txId: (credit.data && (credit.data.transfer_id || credit.data.transferId)) || null, duplicate: !!credit.duplicate };
+      try { await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.credited.' + userId]: { $exists: false } }, who), { $set: { ['value.' + dk + '.credited.' + userId]: cr } }); }
+      catch (e) { logger.warn('[sorteos] premio ' + ref + ': no se pudo anotar "acreditado": ' + e.message); }
+    }
+    const txId = (credit.data && (credit.data.transfer_id || credit.data.transferId)) || null;
+    try { await _sorteoPrizeTx(txArgs(credit, txId)); }
+    catch (e) {
+      await markErr('acreditado en 1girox pero sin registrar: ' + e.message);
+      logger.error(`[sorteos] premio ${ref} acreditado pero la Transaction falló: ${e.message} (no se marca pagado)`);
+      return retry('Se acreditó en 1girox pero no se pudo registrar en la app.');
+    }
+    const paid = { at: new Date().toISOString(), by: req.user.username, ref, amount, txId, duplicate: !!credit.duplicate, rolloverApplied: Number(credit.rolloverApplied) || 0 };
+    let wr;
+    try { wr = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.paid.' + userId]: { $exists: false } }, who), { $set: { ['value.' + dk + '.paid.' + userId]: paid }, $unset: { ['value.' + dk + '.payErr.' + userId]: '' } }); }
+    catch (e) { await markErr('acreditado y registrado pero sin marcar: ' + e.message); logger.error(`[sorteos] premio ${ref}: no se pudo marcar pagado: ${e.message}`); return retry('Se acreditó y registró, pero no se pudo marcar como pagado.'); }
+    if (!wr || !wr.matchedCount) {
+      const again = await _sorteoDrawGet(dk);
+      if (again && again.paid && again.paid[userId]) return res.json({ success: true, alreadyPaid: true, paid: again.paid[userId] });
+      logger.error(`[sorteos] premio ${ref} ACREDITADO pero no se pudo marcar (el registro cambió). Revisar.`);
+      return res.status(409).json({ error: 'Se acreditó (referencia ' + ref + ') pero el registro del sorteo cambió: no se marcó. Revisalo antes de tocar nada.', ref });
+    }
+    logger.info(`[sorteos] PREMIO ACREDITADO ${ref} ${user.username} $${amount} (rollover x${paid.rolloverApplied})${credit.duplicate ? ' (duplicate: ya estaba)' : ''} por ${req.user.username}`);
+    try { // ESTA llamada escribió `paid` ⇒ avisa (aunque 1girox haya respondido duplicate en un reintento)
+      const note = _sorteoRolloverNote(paid.rolloverApplied);
+      let msg = await renderSystemCommand('/sys_sorteo_paid', SORTEO_PAID_DEFAULT, { monto: sorteosRules.money(amount), sorteo: label, rollover: note });
+      if (msg && note && !msg.includes(note.trim().slice(0, 30))) msg += note; // texto de COMANDOS sin {rollover}: la nota va igual
+      if (msg) await _sorteoSendSystemMessage(user, msg, { push: { title: '🎉 Premio del sorteo acreditado', body: msg, data: { url: '/', kind: 'personal' } } });
+    } catch (_) {}
+    res.json({ success: true, paid });
+  } catch (e) { logger.error('[sorteos] pay: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  finally { _sorteoLockDrop('pay-' + ref, owner).catch(() => {}); } // #271c: el doc del lock se borra (la marca `paid` es la protección)
+});
+// #271d: REINICIAR ACTIVACIÓN (admin general): desde ahora; los períodos que cerraron antes no se sortean nunca.
+app.post('/api/admin/sorteos/:key/reactivate', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try {
+    const key = String(req.params.key || ''); if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+    const at = await _sorteoReactivate(key, new Date(), 'panel: ' + req.user.username);
+    logger.warn(`[sorteos] ${key}: activación reiniciada por ${req.user.username}`);
+    res.json({ success: true, activatedAt: at.toISOString() });
+  } catch (e) { logger.error('[sorteos] reactivate: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// #271c: LISTA CONGELADA pública (función prendida, sorteos visibles, el sorteo prendido y sesión iniciada): números de ticket que pueden
+// ganar; en el SORTEO EXTRA, `idHash(userId, llave|semilla)` y el nombre TAPADO (nunca userId ni usuario completo). De a
+// SORTEO_FROZEN_CHUNK por página (= una parte guardada). Se cachean SÓLO las páginas (inmutables: van por frozenKey, que cambia con cada
+// huella); los datos del acta (semilla, revelado) se leen en vivo, así que revelar no deja nada viejo en caché (#271d). Página fuera de
+// rango ⇒ 404 (y no se cachea).
+const _sorteoFrozenCache = new Map();
+app.get('/api/sorteos/:key/frozen', authMiddleware, _sorteoGate, async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const key = String(req.params.key || ''); if (!SORTEO_KEYS.includes(key)) return res.status(404).json({ error: 'Sorteo inexistente' });
+    const cfg = await _sorteosCfg(); if (!cfg.enabled || !cfg[key] || !cfg[key].enabled) return res.status(404).json({ error: 'Sorteo no disponible.' });
+    const q = req.query || {}; const kind = ['main', 'mid', 'extra'].includes(q.kind) ? q.kind : 'main'; const periodKey = String(q.periodKey || ''); const date = kind === 'mid' ? String(q.date || '') : null;
+    const page = Math.max(0, Math.min(10000, parseInt(q.page, 10) || 0));
+    if (!/^[0-9_-]{7,21}$/.test(periodKey) || (kind === 'mid' && !/^\d{4}-\d{2}-\d{2}$/.test(date))) return res.status(400).json({ error: 'Datos del sorteo inválidos' });
+    const dk = kind === 'extra' ? sorteosRules.extraKey(key, periodKey) : sorteosRules.drawKey(key, periodKey, kind, date);
+    const d = (await _sorteoDrawsAll())[dk]; if (!d || !d.seedHash || !d.frozenKey) return res.status(404).json({ error: 'Todavía no hay lista publicada para ese sorteo.' });
+    const C = SORTEO_FROZEN_CHUNK; const ck = d.frozenKey + '|' + page; const c = _sorteoFrozenCache.get(ck); let pg = c && Date.now() - c.at < 10 * 60000 ? c.v : null;
+    if (!pg) {
+      const head = await _sorteoFrozenHead(d.frozenKey); if (!head) return res.status(404).json({ error: 'Lista no disponible.' });
+      const pages = Array.isArray(head.list) ? Math.ceil(head.list.length / C) : (Number(head.chunks) || 0);
+      if (page > 0 && page >= pages) return res.status(404).json({ error: 'Esa página no existe (la lista tiene ' + pages + ').' });
+      let items = Array.isArray(head.list) ? head.list.slice(page * C, (page + 1) * C) : (pages ? await _sorteoFrozenChunk(d.frozenKey, page) : []);
+      if (!items) return res.status(404).json({ error: 'Lista no disponible.' });
+      if (kind === 'extra') items = items.map((x) => ({ id: sorteosRules.idHash(x[0], dk + '|' + d.seed), name: sorteosRules.mask(x[1]), u: x[0], full: x[1] }));
+      pg = { pages, items }; if (_sorteoFrozenCache.size > 200) _sorteoFrozenCache.clear(); _sorteoFrozenCache.set(ck, { at: Date.now(), v: pg });
+    }
+    const me = req.user.userId;
+    const items = kind === 'extra' ? pg.items.map((x) => (x.u === me ? { id: x.id, name: x.full, me: true } : { id: x.id, name: x.name })) : pg.items;
+    res.json({ kind, periodKey, date, seedHash: d.seedHash, eligHash: d.eligHash || null, count: d.count || 0, committedAt: d.committedAt, revealedAt: d.revealedAt || null, seed: d.revealedAt ? d.seed : null, method: d.method || null, page, pages: pg.pages, pageSize: C, items });
+  } catch (e) { logger.error('[sorteos] frozen: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// #944: SOPORTE → "🏆 Explicación del sorteo": resumen de los dos sorteos (de la config) al chat del cliente, con botón que abre el sorteo.
+app.post('/api/admin/sorteos/explain', authMiddleware, adminMiddleware, _sorteoGate, async (req, res) => {
+  try {
+    const userId = String((req.body && req.body.userId) || ''); const user = await User.findOne({ id: userId }).select('id username role').lean();
+    if (!user || user.role !== 'user') return res.status(404).json({ error: 'Cliente no encontrado' });
+    const cfg = await _sorteosCfg(); if (!cfg.enabled) return res.status(400).json({ error: 'Los sorteos están apagados en la sección Sorteos.' });
+    const vars = sorteosRules.explainVars(cfg, new Date());
+    const text = String((await renderSystemCommand('/sys_sorteo_explain', SORTEO_EXPLAIN_DEFAULT, vars)) || '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) return res.status(400).json({ error: 'La explicación está vacía en COMANDOS (/sys_sorteo_explain).' });
+    const msg = await _sorteoSendSystemMessage(user, text, { metadata: { action: 'sorteos', label: '🏆 Ver el sorteo y anotarme' } });
+    if (!msg) return res.status(500).json({ error: 'No se pudo enviar' });
+    res.json({ success: true });
+  } catch (e) { logger.error('[sorteos] explain: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// #981: "¿están sirviendo los sorteos?" (anotados entre los que cargan, días con carga anotados vs no, tickets por semana, concentración).
+app.get('/api/admin/sorteos/stats', authMiddleware, adminMiddleware, _sorteoGate, async (req, res) => {
+  try {
+    const cfg = await _sorteosCfg(); const now = new Date(); const D = sorteosRules.DAY; const draws = await _sorteoDrawsAll(); const out = [];
+    for (const key of SORTEO_KEYS) {
+      const s = cfg[key]; if (!s.enabled) continue; const p = sorteosRules.periodOf(s, now); const pk = p.periodKey;
+      const [anotados, joins7, cargadores, participantes, byJoined, tTotal, t7, tPrev7, topTickets] = await Promise.all([
+        SorteoEntry.countDocuments({ key }), SorteoEntry.countDocuments({ key, joinedAt: { $gte: new Date(now.getTime() - 7 * D) } }),
+        SorteoScore.countDocuments({ key, periodKey: pk, deposits: { $gte: 1 } }), SorteoScore.countDocuments({ key, periodKey: pk, points: { $gt: 0 } }),
+        SorteoScore.aggregate([{ $match: { key, periodKey: pk, deposits: { $gte: 1 } } }, { $group: { _id: '$joined', n: { $sum: 1 }, days: { $avg: '$depositDays' }, deps: { $avg: '$deposits' }, total: { $avg: '$depositTotal' }, weeks: { $avg: { $ifNull: ['$activeWeeks', 0] } }, tickets: { $avg: { $ifNull: ['$tickets', 0] } } } }]),
+        SorteoTicket.countDocuments({ key, periodKey: pk }), SorteoTicket.countDocuments({ key, periodKey: pk, at: { $gte: new Date(now.getTime() - 7 * D) } }), SorteoTicket.countDocuments({ key, periodKey: pk, at: { $gte: new Date(now.getTime() - 14 * D), $lt: new Date(now.getTime() - 7 * D) } }),
+        SorteoScore.find({ key, periodKey: pk, tickets: { $gt: 0 } }).sort({ tickets: -1 }).limit(1).select('tickets').lean()
+      ]);
+      const Z = { n: 0, days: 0, deps: 0, total: 0, weeks: 0, tickets: 0 }; const J = byJoined.find((x) => x._id === true) || Z, N = byJoined.find((x) => x._id !== true) || Z;
+      const joinRate = cargadores ? J.n / cargadores : null; const topShare = tTotal && topTickets[0] ? topTickets[0].tickets / tTotal : null;
+      let verdict = 'espera'; const reasons = [];
+      if (p.status === 'soon') reasons.push('Todavía no empezó: ' + anotados + ' anotados esperando (' + joins7 + ' en la última semana).');
+      else {
+        const good = joinRate != null && joinRate >= 0.35, bad = joinRate != null && joinRate < 0.15;
+        const stick = J.n && N.n ? J.days >= N.days * 1.2 : null; const trendOk = tPrev7 < 50 || t7 >= tPrev7 * 0.8; const trendBad = tPrev7 >= 50 && t7 < tPrev7 * 0.5;
+        verdict = (good && stick !== false && trendOk) ? 'bien' : (bad || trendBad) ? 'mal' : 'regular';
+        reasons.push(joinRate == null ? 'Todavía nadie cargó en el período.' : Math.round(joinRate * 100) + ' % de los que cargaron en el período están anotados (sano desde 35 %).');
+        if (J.n && N.n) reasons.push('Los anotados cargan ' + (Number(J.days) || 0).toFixed(1) + ' días en promedio vs ' + (Number(N.days) || 0).toFixed(1) + ' los no anotados' + (stick ? ': el sorteo retiene.' : ': el sorteo no está cambiando el hábito.'));
+        reasons.push('Tickets: ' + tTotal + ' emitidos · ' + t7 + ' en los últimos 7 días' + (tPrev7 ? ' vs ' + tPrev7 + ' en los 7 anteriores' : '') + (trendBad ? ' (cayó a menos de la mitad).' : '.'));
+        if (topShare != null && topShare > 0.15) reasons.push('El que más tickets tiene concentra ' + Math.round(topShare * 100) + ' % de la rifa: revisar el techo diario.');
+        if (verdict === 'mal') reasons.push('Qué hacer: empujar la inscripción (aviso semanal + "anotate, es gratis" desde Soporte).');
+      }
+      const md = draws[sorteosRules.drawKey(key, pk, 'main')];
+      out.push({ key, title: s.title, emoji: s.emoji, period: { key: pk, status: p.status, start: p.start, end: p.end, publishAt: p.publishAt }, verdict, reasons,
+        counts: { anotados, joins7, cargadores, participantes, joinedDepositors: J.n, nonJoinedDepositors: N.n, joinRate },
+        avg: { joined: { days: J.days || 0, deposits: J.deps || 0, total: J.total || 0, weeks: J.weeks || 0, tickets: J.tickets || 0 }, nonJoined: { days: N.days || 0, deposits: N.deps || 0, total: N.total || 0, weeks: N.weeks || 0, tickets: N.tickets || 0 } },
+        tickets: { total: tTotal, last7: t7, prev7: tPrev7, topShare }, draws: { main: md ? { committed: true, revealed: !!md.revealedAt, winner: md.winner } : null } });
+    }
+    res.json({ success: true, now, sorteos: out });
+  } catch (e) { logger.error('[sorteos] stats: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ---- #1036: AVISO SEMANAL (lunes, hora argentina) a quien CARGÓ en 30 días y NO se anotó al mensual: 10 h historia (sólo con Historias
+// prendido) · 12 h y 19 h aviso. #271b: el aviso sale como LOTE sin regalo por `_createNotifBatchFromBody` (CLAUDE.md #211: cuenta para
+// el tope por día `dailyCap:1` y por mes `monthlyCap` del Centro de avisos, respeta `notifPrefs` con kind 'promo' y fatiga) y abre
+// /?open=sorteos (`link`). El lock se toma ANTES de leer el estado del día (Config['sorteoNudgeLast']). Tilde `nudge.enabled` y
+// "Mandar ahora" en Sorteos. Apagado si la función, los sorteos o el mensual están apagados.
+const SORTEO_NUDGE = { storyHour: 10, pushHours: [12, 19], windowH: 2, sinceDays: 30, key: 'mensual' };
+let _sorteoNudgeRunning = false;
+async function _sorteoNudgeAudience(key, sinceDays) {
+  const since = new Date(Date.now() - sinceDays * 86400000);
+  const ids = (await Transaction.distinct('userId', Object.assign({ timestamp: { $gte: since } }, SORTEO_REAL_DEP))).filter(Boolean);
+  if (!ids.length) return [];
+  const joined = new Set(await SorteoEntry.distinct('userId', { key }));
+  const rest = ids.filter((id) => !joined.has(id)); if (!rest.length) return [];
+  return User.find({ id: { $in: rest }, role: 'user', isBlocked: { $ne: true }, isActive: { $ne: false }, 'fraudFlags.0': { $exists: false } }).select('id username').lean();
+}
+async function _sorteoNudgeTick(force) {
+  if (_sorteoNudgeRunning || process.env.SORTEO_NUDGE_DISABLED === '1') return null;
+  if (!(await _sorteosOn())) return force ? { error: 'La función Sorteos está apagada (COMANDOS → Funciones).' } : null;
+  _sorteoNudgeRunning = true; let owner = null;
+  try {
+    const now = new Date(); const today = sorteosRules.artDay(now); const hourArt = (now.getUTCHours() + 21) % 24;
+    const isMonday = new Date(today + 'T12:00:00Z').getUTCDay() === 1;
+    if (!force && !isMonday) return null;
+    const cfg = await _sorteosCfg(); const srt = cfg && cfg[SORTEO_NUDGE.key];
+    if (!cfg || !cfg.enabled || !srt || !srt.enabled || srt.comingSoon) return force ? { error: 'El sorteo mensual está apagado o PRÓXIMAMENTE.' } : null;
+    if (!force && !(cfg.nudge && cfg.nudge.enabled)) return null;
+    if (sorteosRules.periodOf(srt, now).status === 'closed') return force ? { error: 'El período del mensual está cerrado.' } : null;
+    const inWin = (h) => hourArt >= h && hourArt < h + SORTEO_NUDGE.windowH;
+    if (!force && !inWin(SORTEO_NUDGE.storyHour) && !SORTEO_NUDGE.pushHours.some(inWin)) return null;
+    owner = await _sorteoLock('nudge', 30 * 60000); // antes de leer el estado: dos instancias no pueden ver "falta mandar" a la vez
+    if (!owner) return force ? { error: 'Ya se está mandando: esperá unos minutos.' } : null;
+    const prize = String(((srt.prizes || [])[0] || {}).name || 'premio').trim();
+    const last = (await getConfig('sorteonudgelast', null)) || {}; const st = last.day === today ? last : { day: today, story: null, push: {} }; st.push = st.push || {};
+    const slots = [];
+    if (force || inWin(SORTEO_NUDGE.storyHour)) { if (force || !st.story) slots.push('story'); }
+    for (const h of SORTEO_NUDGE.pushHours) if (force || inWin(h)) { if (force || !st.push[String(h)]) slots.push(String(h)); }
+    if (!slots.length) return null;
+    const out = { day: today, at: now.toISOString(), prize, done: [] };
+    if (slots.includes('story') && (await featureFlags.isOn('stories'))) { // la historia sólo si Historias está prendido
+      const autoKey = 'sn-' + today + (force && st.story ? '-f' + Date.now() : '');
+      if (!(await Story.exists({ autoKey }))) {
+        try {
+          const newId = uuidv4();
+          await Story.create({ id: newId, title: ('🏆 ' + srt.title + ': ¿ya te anotaste?').slice(0, 60), text: ('Si cargás y jugás ya estás sumando puntos y tickets… pero para GANAR el ' + prize + ' hay que ANOTARSE (una sola vez, gratis). Tocá y anotate ahora 👇').slice(0, 300),
+            mediaType: 'none', mediaUrl: '', bgColor: '#1a0033', linkUrl: 'app:sorteos', linkLabel: 'Anotarme al sorteo', durationSec: 7, hours: 24, publishedAt: now, expiresAt: new Date(now.getTime() + 24 * 3600 * 1000), isActive: true, autoKey, autoKind: 'sorteo-nudge', createdBy: 'automático' });
+          out.done.push('historia'); st.story = { at: now.toISOString(), id: newId };
+        } catch (e) { if (!(e && e.code === 11000)) logger.warn('[sorteo-aviso] historia: ' + e.message); }
+      }
+    }
+    const pushSlots = slots.filter((x) => x !== 'story');
+    if (pushSlots.length) {
+      const users = await _sorteoNudgeAudience(SORTEO_NUDGE.key, SORTEO_NUDGE.sinceDays);
+      const body = await renderSystemCommand('/sys_sorteo_nudge', SORTEO_NUDGE_DEFAULT, { premio: prize, sorteo: srt.title });
+      let sent = 0, err = null; const nc = await getNotifCenterConfig().catch(() => ({ monthlyCap: null }));
+      if (body && users.length) for (let i = 0; i < users.length; i += 3000) {
+        const chunk = users.slice(i, i + 3000);
+        const r = await _createNotifBatchFromBody({ audienceType: 'list', usernames: chunk.map((u) => u.username), name: ('Sorteo · aviso ' + today + ' ' + pushSlots.join('/') + ' h').slice(0, 60), title: ('🏆 ' + srt.title + ': ' + prize).slice(0, 100), message: String(body).slice(0, 500),
+          mode: 'window', validHours: 24, giftType: 'none', amount: 0, dailyCap: 1, monthlyCap: nc && nc.monthlyCap ? nc.monthlyCap : null, appOnly: false, link: '/?open=sorteos' }, { username: 'sorteos', role: 'admin', userId: null });
+        if (!r || r.http !== 200 || !r.body || !r.body.success) { err = (r && r.body && r.body.error) || 'lote no creado'; logger.warn('[sorteo-aviso] lote: ' + err); continue; }
+        sent += (r.body.totals && r.body.totals.recipients) || 0;
+      }
+      for (const ps of pushSlots) st.push[ps] = { at: now.toISOString(), candidates: users.length, sent };
+      out.candidates = users.length; out.sent = sent; out.done.push(body ? 'aviso ' + pushSlots.join('/') + ' h' + (err ? ' (error: ' + err + ')' : '') : 'aviso vacío en COMANDOS (/sys_sorteo_nudge)');
+    }
+    await Config.set('sorteonudgelast', Object.assign(st, { lastResult: out }), 'system');
+    logger.info(`[sorteo-aviso] ${today}: ${out.done.join(' + ') || 'nada'}${out.candidates != null ? ` · ${out.candidates} sin anotarse · ${out.sent} en lote` : ''}`);
+    return out;
+  } catch (e) { logger.warn('[sorteo-aviso] ' + e.message); return force ? { error: e.message } : null; }
+  finally { _sorteoNudgeRunning = false; if (owner) _sorteoUnlock('nudge', owner).catch(() => {}); }
+}
+setTimeout(() => { _sorteoNudgeTick().catch(() => {}); setInterval(() => { _sorteoNudgeTick().catch(() => {}); }, 10 * 60 * 1000); }, 9 * 60 * 1000);
+app.post('/api/admin/sorteos/nudge/run', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
+  try { const r = await _sorteoNudgeTick(true); if (r && r.error) return res.status(400).json({ error: r.error }); res.json({ success: true, result: r }); }
+  catch (e) { logger.error('[sorteo-aviso] run: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ===== fin #271 SORTEOS =====
 
 // ============================================
 // SPA FALLBACK: sirve index.html para rutas

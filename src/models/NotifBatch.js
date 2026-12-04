@@ -74,6 +74,8 @@ const notifBatchSchema = new mongoose.Schema({
   // al final automáticamente en modo 'code'.
   title: { type: String, default: '', trim: true, maxlength: 100 },
   message: { type: String, required: true, maxlength: 500 },
+  // #241 (réplica #271b): pantalla de la app que abre el aviso (sólo `/?open=<sección>`, p.ej. el aviso semanal de los sorteos). null = la de siempre.
+  link: { type: String, default: null },
 
   sentBy: { type: String, required: true },
   sentByRole: { type: String, default: null },

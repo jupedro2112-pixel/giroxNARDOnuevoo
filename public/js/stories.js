@@ -122,6 +122,7 @@
                 cargar: () => { try { VIP.ui.showModal('depositModal'); } catch (_) {} },
                 retirar: () => { try { VIP.withdraw.openWithdrawModal(); } catch (_) {} },
                 ruleta: () => VIP.roulette.open(),
+                sorteos: () => { try { VIP.sorteos.open(); } catch (_) {} }, // #271
                 reembolso: () => { try { VIP.refunds.showRefundModal('daily'); } catch (_) {} },
                 verificar: () => { try { VIP.ui.showModal('verifyPhoneModal'); } catch (_) {} },
                 vip: () => { try { VIP.refunds.showProfileModal(); } catch (_) {} },

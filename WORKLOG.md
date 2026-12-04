@@ -8,6 +8,53 @@
 
 ## Sesión 2026-12-04
 
+### 241. 🏆 SORTEOS (mensual + Gran Sorteo, tickets verificables, SORTEO EXTRA en plata) — réplica #271 / #271b / #271c / #271d de BUFFALOGIROX — APAGADO de fábrica — SW v123 / admin-sw v75
+- **Origen:** réplica del ESTADO FINAL de BUFFALOGIROX (commit `ce9d8ae`; allá pasó 3 auditorías y una corrida de punta a punta con server
+  real ×2 instancias + mongod real). Se portó tal cual, sin rediseñar. ⚠️ Los comentarios `#271`, `#271b`, `#271c`, `#271d` del código son
+  números del WORKLOG de la FUENTE (se conservaron porque los tests cortan el bloque por las marcas `// ===== #271 SORTEOS` …
+  `// ===== fin #271 SORTEOS =====`).
+- **Dos interruptores, los dos APAGADOS:** `featureFlags.sorteos` (COMANDOS → "🧩 Funciones nuevas — prender / apagar") y, adentro de la
+  sección, `Config['sorteos'].enabled` ("Sorteos visibles en la app"). Con la función apagada: `GET /api/sorteos` → `{enabled:false,
+  off:true}`, el resto de las rutas 404 `FEATURE_OFF`, `_sorteoTick` y `_sorteoNudgeTick` no hacen nada, y la PWA (☰ `#menuSorteosBtn`,
+  tarjetas `#srtHomeCards`, botón del chat) y el panel (ítem `data-feature="sorteos"`, `#btnSorteoExplain`) quedan ocultos.
+- **Archivos nuevos:** `src/services/sorteos.js` (reglas puras), modelos `SorteoEntry / SorteoScore / SorteoTicket / SorteoCounter /
+  SorteoImage`, `public/js/sorteos.js`, `public/css/sorteos.css`, tests `scripts/test-sorteos-{rules,server,front}.js`.
+- **Tocados:** `server.js` (el bloque entero antes del SPA fallback + `STAFF_SECTION_API.sorteos` + `features.sorteos` en
+  `/api/config/access` + `metadata` en `GET /api/messages/:userId` + los 4 comandos `/sys_sorteo_{explain,winner,paid,nudge}` + `link` de
+  NotifBatch), `featureFlags.js`, `NotifBatch.link`, índices de `BankMovement`, PWA (`index.html`, `ui.js`, `chat.js`, `stories.js`),
+  panel (`index.html`, `admin.js`, `admin.css`), los dos SW.
+- **PLATA (premios del SORTEO EXTRA y quincenales):** SOLO `POST /api/admin/sorteos/:key/pay` (admin general) → `girox.creditGift` con
+  reference FIJA `vip-srt-…` (`sorteosRules.prizeRef`), `rolloverX` = `Config['sorteos'].payout.rolloverX` + `ignoreGlobalRollover:true` (el
+  Rollover GLOBAL no lo pisa; 0 = retirable), `description:'REGALO — Premio del …'`. Pago en pasos: acreditar → `credited.<userId>` en el
+  acta → Transaction `type:'bonus'` con id fijo `srt-<ref>` (`metadata.source:'sorteo_prize'` + `_giftMeta`) → `paid.<userId>` condicional.
+  Un reintento con `credited` NO vuelve a llamar a 1girox. Aviso `/sys_sorteo_paid` con la nota del rollover REAL. Este repo no tiene
+  `ambiguous` / `_alertMoneyAmbiguous` (eso es de las apps con JUGAYGANA): una acreditación sin confirmar deja `payErr` + 502 "reintentá"
+  con la MISMA reference (1girox responde `duplicate`), nunca reintenta sola.
+- **ADAPTACIONES respecto de BUFFALOGIROX (lo que esta app obligó a cambiar):**
+  1. **Sin equipos:** la marca de las Bases es fija (`SORTEO_BRAND = 'CARGAS 1GIROX'`) y el link de "Comunidad" es `/go/comunidad` (la
+     Comunidad de Telegram de siempre). No hay `teamService` ni `_teamCommunityUrlFor`; el botón "Explicación del sorteo" no filtra por
+     "staff de equipo".
+  2. **Helpers que acá no existen, hechos propios DENTRO del bloque** (con prefijo `_sorteo` para no chocar si algún día se replican los
+     generales): `_sorteoRolloverNote` (≈ `_rolloverNoteText`, con la misma aclaración de DEPORTES que
+     dicen las Bases),`_sorteoSendSystemMessage` (≈ `_sendUserSystemMessage`), `_sorteoOurHolderKeys` + `SORTEO_BANK_STATES` (≈
+     `_ourHolderNames` / `_isOurHolder` / `BANK_IDENTITY_STATES`; nuestros titulares = hgcash config + `Config['cbu'].titular` + cuentas
+     hgcash + cuentas Finpro; acá no hay `Config['ourHolders']`).
+  3. **Multicuenta por banco:** acá `BankMovement.fromKey` sólo lo dejaban los movimientos de Finpro. Se agregó `fromKey:
+     _bankFromKey(p.fromName)` al webhook de hgcash (una línea, igual que en la fuente) + índice `{fromKey:1}`. ⚠️ Los movimientos de hgcash
+     ANTERIORES a este deploy no tienen `fromKey`: para ellos la exclusión "multicuenta por banco" no aplica (sí bloqueados / radar / staff).
+  4. **NotifBatch.link:** acá el envío por destinatario vive en `_processOneNotifBatch` (no hay `_processNotifBatchRecipient`): ahí van
+     el `metadata.action` del mensaje y el `url` de la push.
+  5. **Panel:** acá no existe `window._chatUserInfo` ⇒ el botón del chat usa `window._srtChatUser` (lo deja
+     `applySorteoExplainToChatHeader`). No hay `getTransactionSourceLabel`: el premio se ve en Transacciones como Bonificación con la
+     descripción "Premio del …".
+  6. **Tests:** `test-sorteos-server.js` con los mocks de acá (Message / io / notifyAdmins / sendPushIfOffline / titulares) y dos
+     chequeos más (marca y link de la comunidad).
+- **Sin replicar (no existe acá, igual que en la fuente):** canal de Telegram para publicar ganadores, ranking del bot, misiones.
+- **Validación:** `node --check` de todo lo tocado, `node scripts/check-tdz.js` OK, sin `function` duplicadas en `server.js` ni `admin.js`,
+  los 13 `scripts/test-*.js` OK. **No se corrió el server** (sin node_modules) ni un E2E contra Mongo/1girox en ESTE repo.
+- **Para prenderlo:** COMANDOS → Funciones → Sorteos; después 🏆 Sorteos: premios, fechas, fotos, rollover de los premios en plata, y
+  recién ahí "Sorteos visibles en la app". Detalle: `docs/ARCHITECTURE.md` §10.4.
+
 ### 240. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, sin cargarlo a mano — réplica #267 / #268 / #270 / #270b de BUFFALOGIROX — admin-sw v73
 - **Origen:** réplica del bono general de BUFFALOGIROX (commits `1da17af`, `08a41f0` + `aa84238`, `acfd5f3`, `de6ec7f`), con las
   correcciones de sus dos auditorías ya incluidas. Pedido del owner allá: "un 20% en todas las cargas hasta el 30 sin cargarlo a mano; si

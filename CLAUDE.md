@@ -134,6 +134,15 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   el bonus del agente y deja nota interna. Registro manual (`createdByAgent` /
   `acquisitionSource:'manual'`) = sin bonos de bienvenida. Ruleta diaria: premios en
   `Config['dailyRoulette']` (panel), % pendiente en `User.dailyRoulettePendingPct`.
+- **Sorteos (#241, réplica #271–#271d de BUFFALOGIROX):** interruptor `featureFlags.sorteos` (apagado de fábrica) + `Config['sorteos'].enabled`
+  (también apagado). Todo el server vive en UN bloque (`// ===== #271 SORTEOS` … `// ===== fin #271 SORTEOS =====`; los `#271x` son números
+  de la fuente) que el test corta por esas marcas: ruta/cron nuevo de sorteos va adentro y respeta `_sorteoGate` / `_sorteosOn()`. Premios
+  en plata SOLO por `POST /api/admin/sorteos/:key/pay` → `girox.creditGift` con `sorteosRules.prizeRef` (reference fija `vip-srt-…`), rollover
+  PROPIO (`payout.rolloverX` + `ignoreGlobalRollover`), y en pasos: `credited` → Transaction con id fijo `srt-<ref>` → `paid` (un reintento
+  con `credited` no vuelve a llamar a 1girox; un premio no se marca pagado sin su Transaction). `Config['sorteodraws']` se escribe POR
+  CAMPO, nunca el objeto entero; todo sorteo es huella → semilla con tiempos fijos (sin "adelantar") y la semilla nunca sale antes de
+  revelar. La multicuenta por banco usa `BankMovement.fromKey` (no quitarlo del webhook de hgcash ni de Finpro). Detalle en
+  `docs/ARCHITECTURE.md` §10.4. Tests: `node scripts/test-sorteos-{rules,server,front}.js`.
 - **Bono GENERAL de carga (#240, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS → "🎉 Bono general
   de carga", APAGADO por defecto, fecha de fin obligatoria, se apaga solo). Compite DENTRO de `resolveAutoBonus` (`_generalDepositBonusFor`):
   va EL MAYOR contra el bono automático reservado (si gana, el reservado se devuelve con `revert()`), nunca pisa un bono MAYOR tipeado por el
