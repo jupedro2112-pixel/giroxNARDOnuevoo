@@ -928,6 +928,13 @@ VIPCARGAS con su JWT, y el cliente nunca más necesita conocer su clave del casi
   registra el informado (o $0), devuelve el bono reservado y deja aviso. Panel: tarjeta "🎉 Bono general de carga" en COMANDOS;
   `GET/POST /api/admin/general-deposit-bonus` (POST solo `_isGeneralAdminReq`). Decisiones del owner: con rollover sobre un bono
   activo, 1girox PISA el anterior; aplica a TODA carga manual (también "sin transferencia"). Test: `node scripts/test-general-bonus.js`.
+  **#240b (auditoría):** APAGAR (POST con `enabled !== true`) nunca falla: guarda `enabled:false` con la config vigente, sin validar
+  ni consultar 1girox; al PRENDER el rollover se valida con `getPlatformConfig({ force: true })`. `agentWins` viaja en el resultado
+  de `resolveAutoBonus` ⇒ la carga manual no marca el lote (`PromoBonus`) como usado en el bloque ROI (el fueguito sigue igual).
+  Rollover propio no confirmado en la carga ⇒ aviso interno `generalRolloverNote`. Auto-carga: una carga SIN bono ahora que vuelve
+  `duplicate` sin `wagering` no es dudosa; si tras `charged = true` falla un paso local, movimiento y comprobante pasan a
+  `auto_charged` con `chargeError` "ACREDITADA … falló el registro local" (nunca `needs_review`, que se puede reasignar = doble
+  carga) + nota "NO la cargues de nuevo". La respuesta de la carga manual trae `autoBonus.general` para el toast del panel.
 - **Registro MANUAL sin bienvenida** (2026-09-18): `_welcomeBonusEligible(u)` = no
   `createdByAgent` ni `acquisitionSource:'manual'`. Sin eso no hay bono por instalar la
   app (cartel oculto, claim `MANUAL_SIGNUP`) ni código de bienvenida (`MANUAL_SIGNUP`).

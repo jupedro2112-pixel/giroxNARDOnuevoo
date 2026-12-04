@@ -3626,10 +3626,17 @@ async function handleDeposit() {
         } else if (data.autoBonus && data.autoBonus.amount > 0) {
             // El sistema aplicó (o corrigió) el bono automático que el cliente tenía pendiente.
             const ab = data.autoBonus;
-            const corr = ab.agentBonus > 0 && Math.round(ab.agentBonus) !== Math.round(ab.amount)
-                ? ` (corregido: habías puesto ${formatMoney(ab.agentBonus)})`
-                : (ab.agentBonus > 0 ? '' : ' (el cliente lo tenía pendiente)');
-            showToast(`Depósito de ${formatMoney(amount + _realBonus)} realizado · 🎁 bono AUTOMÁTICO ${ab.pct}% = ${formatMoney(ab.amount)}${corr}`, 'success');
+            if (ab.general) {
+                // #240b: lo aplicó el BONO GENERAL de carga (regla para todas las cargas), no un bono que el cliente tuviera pendiente.
+                const sub = ab.agentBonus > 0 && Math.round(ab.agentBonus) !== Math.round(ab.amount)
+                    ? ` (subido: habías puesto ${formatMoney(ab.agentBonus)})` : '';
+                showToast(`Depósito de ${formatMoney(amount + _realBonus)} realizado · 🎉 bono GENERAL de carga ${ab.rule || (ab.pct + '%')} = ${formatMoney(ab.amount)}${ab.mult != null ? ' · rollover x' + ab.mult : ''}${sub}`, 'success');
+            } else {
+                const corr = ab.agentBonus > 0 && Math.round(ab.agentBonus) !== Math.round(ab.amount)
+                    ? ` (corregido: habías puesto ${formatMoney(ab.agentBonus)})`
+                    : (ab.agentBonus > 0 ? '' : ' (el cliente lo tenía pendiente)');
+                showToast(`Depósito de ${formatMoney(amount + _realBonus)} realizado · 🎁 bono AUTOMÁTICO ${ab.pct}% = ${formatMoney(ab.amount)}${corr}`, 'success');
+            }
         } else {
             showToast(`Depósito de ${formatMoney(amount + _realBonus)} realizado`, 'success');
         }

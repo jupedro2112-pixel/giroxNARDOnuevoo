@@ -53,8 +53,30 @@
   `wagering.bonus` viene en un `duplicate` ni el nombre exacto del campo del monto (se aceptan `amount` y `bonus_amount`).
   **Sin corregir (igual que en la fuente):** dos transferencias simultáneas del mismo cliente leen el mismo saldo previo; no hay red
   "reintentar sin bono" si igual llega un `bonus_out_of_range`; si tras `charged = true` falla la actualización del movimiento en Mongo,
-  el movimiento queda en `claiming` (no se recarga; hay que mirarlo a mano). A diferencia de la fuente, acá no hay bono de "1ª carga" que se
+  el movimiento queda en `claiming` (no se recarga; hay que mirarlo a mano) — **corregido en #240b**. A diferencia de la fuente, acá no hay bono de "1ª carga" que se
   pierda: la fuente que pierde contra el general se devuelve y le queda al cliente para otra carga.
+
+### 240b. Correcciones de la auditoría del #240 (bono general de carga) — incluye #270c de BUFFALOGIROX — admin-sw v74
+- **Apagar nunca falla (MEDIO):** antes el POST de apagado revalidaba el rollover contra 1girox y los % (el panel reenvía todo el
+  formulario): con la plataforma caída o un % guardado menor al del excedente daba 400 y el bono SEGUÍA regalando plata. Ahora, con
+  `enabled !== true`, se guarda `enabled:false` conservando la config vigente, sin validar nada ni llamar a la plataforma. Al prender, el
+  rollover se valida con `getPlatformConfig({ force: true })` (lista fresca, no la copia en caché).
+- **Lote gastado de más (BAJO-MEDIO):** en la carga manual, cuando ganaba el bono MAYOR del cajero (`agentWins`), `resolveAutoBonus`
+  devolvía el lote a activo pero el bloque "ROI" igual lo marcaba `used`. Ahora `resolveAutoBonus` devuelve `agentWins: true` y el ROI no
+  lo consume. El premio del fueguito (`pendingNextLoadBonus`) queda como siempre.
+- **Aviso falso de duplicado (BAJO):** en la auto-carga, una carga SIN bono automático que vuelve `duplicate` sin `wagering` ya no se trata
+  como dudosa (no hay bono que devolver ni registrar).
+- **Toast del panel (BAJO):** la carga manual decía "bono AUTOMÁTICO X% … (el cliente lo tenía pendiente)" también con el bono general.
+  Ahora la respuesta trae `autoBonus.general` (+ `mult`) y el toast dice "🎉 bono GENERAL de carga <regla> = $X" (y "subido: habías puesto
+  …" si corresponde). Si el rollover propio no se pudo confirmar en la carga, además del log queda una nota interna en el chat
+  (`generalRolloverNote`, la emiten los dos caminos de carga).
+- **Carga acreditada con error local (réplica #270c de BUFFALOGIROX `649cd8d`):** si tras `charged = true` fallaba un paso local, el
+  movimiento quedaba en `claiming` para siempre. Ahora el movimiento pasa a `auto_charged` con `chargeError` "ACREDITADA en la plataforma,
+  pero falló el registro local: …" (NO `needs_review`: se podría reasignar y cargar dos veces), el comprobante también pasa a
+  `auto_charged`, y queda la nota interna "🛑 … YA SE ACREDITÓ … NO la cargues de nuevo". Sin `transactionId`, el cierre diario la marca.
+  (El resto del #270c — `loteEligible` de `_pendingBonusFor` — no aplica acá: no existe esa función; lo equivalente es el punto del lote.)
+- **Validado:** `node --check` (server.js, admin.js, admin-sw.js), `check-tdz` OK, sin funciones duplicadas, `test-general-bonus.js`
+  (74, +14 del #240b) y todos los `scripts/test-*.js` en verde. **NO probado** contra 1girox real ni con el server levantado.
 
 ## Sesión 2026-11-25
 

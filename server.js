@@ -2923,7 +2923,10 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
       // Sin objeto `bonus` pero CON `wagering` = la operación no llevó bono ($0); sin `wagering` = no se sabe (null).
       const _wbAmt = _wb ? (_wb.amount != null ? _wb.amount : _wb.bonus_amount) : ((result.data && result.data.wagering) ? 0 : null);
       const _known = (_wbAmt != null && Number.isFinite(Number(_wbAmt))) ? Math.max(0, Math.round(Number(_wbAmt))) : null;
-      if (!(_known != null && !result.bonusFailed && Math.abs(_known - (Number(_auto.bonus) || 0)) < 1)) {
+      // #240b (auditoría): una carga SIN bono automático ahora que vuelve repetida sin `wagering` no es dudosa (no hay bono que
+      // devolver ni que registrar): antes quedaba un aviso falso de "duplicado dudoso".
+      const _noBonusNow = !(Number(_auto.bonus) > 0);
+      if (!(_noBonusNow && _known == null) && !(_known != null && !result.bonusFailed && Math.abs(_known - (Number(_auto.bonus) || 0)) < 1)) {
         _hgDupUnsure = true;
         _hgBonusAmt = (_known != null && !result.bonusFailed) ? _known : 0;
         _hgDupNote = '⚠️ Esta transferencia ya había entrado en un intento anterior (la plataforma la devolvió como REPETIDA: no se acreditó dos veces). '
@@ -3023,6 +3026,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
       if (_auto.generalSkippedNote) await _emitAdminOnlyChatNote(user.id, user.username, _auto.generalSkippedNote).catch(() => {});
       if (_auto.generalRangeNote && (!_auto.general || _hgBonusApplied)) await _emitAdminOnlyChatNote(user.id, user.username, _auto.generalRangeNote).catch(() => {});
       if (_auto.generalUncheckedNote && _auto.general && _hgBonusApplied) await _emitAdminOnlyChatNote(user.id, user.username, _auto.generalUncheckedNote).catch(() => {});
+      if (_auto.generalRolloverNote && _auto.general && _hgBonusApplied) await _emitAdminOnlyChatNote(user.id, user.username, _auto.generalRolloverNote).catch(() => {}); // #240b
       if (_auto.general && _auto.bonus > 0 && result.bonusFailed) await _emitAdminOnlyChatNote(user.id, user.username, `⚠️ El bono general de $${Number(_auto.bonus).toLocaleString('es-AR')} NO entró (la plataforma lo rechazó): aplicalo a mano con Bonificación si corresponde.`).catch(() => {});
     }
     // #227 (réplica del fix del 2026-08-24 de PAUTANUEVAsantino): la AUTO-CARGA no disparaba el Purchase a Meta ⇒ el píxel propio y los de los
@@ -3045,6 +3049,19 @@ async function hgcashAutoCarga({ movement, comprobante, mode }) {
       // La carga YA se acreditó; el error fue en un paso posterior (mensaje/transacción).
       // NO reintentar (sería doble carga). Solo dejamos constancia.
       logger.error(`[hgcash] carga OK pero falló paso posterior user=${user.username}: ${e.message}`);
+      // #240b (réplica #270c de BUFFALOGIROX): con `charged` marcado apenas la plataforma confirma, un error de base posterior dejaba
+      // el movimiento (y el comprobante) en 'claiming' para siempre, sin Transaction y sin aviso. Ahora pasa a 'auto_charged' con el
+      // error anotado — NUNCA 'needs_review', que se puede volver a asignar y cargar desde la bandeja (doble carga): la plata ya entró.
+      // Sin transactionId, el cierre diario la marca para revisar; el agente ve la nota en el chat.
+      try {
+        await BankMovement.updateOne({ movementId: movement.movementId, matchStatus: { $in: ['claiming', 'pending'] } },
+          { $set: { matchStatus: 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: comprobante.id, chargedAt: new Date(), chargeError: `ACREDITADA en la plataforma, pero falló el registro local: ${String(e.message).slice(0, 200)}` } });
+      } catch (_) {}
+      try {
+        await Comprobante.updateOne({ id: comprobante.id, bankMatchStatus: 'claiming' },
+          { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true } });
+      } catch (_) {}
+      try { await _emitAdminOnlyChatNote(user.id, user.username, `🛑 La transferencia de ${dataDesc} YA SE ACREDITÓ en la plataforma, pero falló el registro interno (${String(e.message).slice(0, 120)}). NO la cargues de nuevo: el cierre diario la va a marcar. Revisá si falta registrar la carga o algún bono.`); } catch (_) {}
     } else {
       // La carga no llegó a confirmarse → liberar el candado y dejarlo reintentable.
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
@@ -10584,12 +10601,15 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, _capMw('depo
       if (_auto.generalSkippedNote) _emitAdminOnlyChatNote(user.id, user.username, _auto.generalSkippedNote).catch(() => {});
       if (_auto.generalRangeNote && (!_auto.general || bonusActuallyApplied)) _emitAdminOnlyChatNote(user.id, user.username, _auto.generalRangeNote).catch(() => {});
       if (_auto.generalUncheckedNote && _auto.general && bonusActuallyApplied) _emitAdminOnlyChatNote(user.id, user.username, _auto.generalUncheckedNote).catch(() => {});
+      if (_auto.generalRolloverNote && _auto.general && bonusActuallyApplied) _emitAdminOnlyChatNote(user.id, user.username, _auto.generalRolloverNote).catch(() => {}); // #240b
 
       // ROI de las estrategias: si el depósito incluyó bono, marcamos el
       // PromoBonus vigente del usuario como usado y guardamos el monto de
       // la carga. Con eso los reportes calculan ingreso / costo / ROI.
       // #240: una carga que salió con el BONO GENERAL no gasta la promo del cliente (le queda para la próxima).
-      if (_effectiveBonus > 0 && !_auto.general) {
+      // #240b: tampoco cuando ganó el bono MAYOR del cajero (`agentWins`): resolveAutoBonus ya devolvió el lote a activo.
+      // (El fueguito de abajo NO cambia: se sigue consumiendo con cualquier bono del cajero acreditado, como siempre.)
+      if (_effectiveBonus > 0 && !_auto.general && !_auto.agentWins) {
         try {
           await PromoBonus.findOneAndUpdate(
             { username: String(user.username).toLowerCase(), status: 'active', expiresAt: { $gt: new Date() } },
@@ -10939,7 +10959,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, _capMw('depo
         // Bonus REAL que viajó (puede diferir del tipeado por el agente si había un
         // bono automático pendiente) + detalle para el toast del panel.
         bonus: bonusActuallyApplied ? _effectiveBonus : 0,
-        autoBonus: _auto.claimed ? { pct: _auto.pct, amount: _auto.bonus, source: _auto.source, label: _auto.label, rule: _auto.rule, agentBonus: _agentBonus } : null
+        // #240b: `general` para que el toast del panel no diga "el cliente lo tenía pendiente" cuando fue el bono general.
+        autoBonus: _auto.claimed ? { pct: _auto.pct, amount: _auto.bonus, source: _auto.source, label: _auto.label, rule: _auto.rule, agentBonus: _agentBonus,
+          general: _auto.general === true, mult: _auto.general ? (_auto.mult != null ? _auto.mult : null) : undefined } : null
       });
     } else {
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${_effectiveBonus || 0} error=${result.error || 'sin error'}`);
@@ -13111,9 +13133,18 @@ app.post('/api/admin/general-deposit-bonus', authMiddleware, adminMiddleware, as
   try {
     if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general puede cambiar el bono general.' });
     const b = req.body || {};
+    // #240b (auditoría): APAGAR nunca puede fallar. Antes, apagar volvía a validar el rollover contra 1girox (el panel reenvía todo
+    // el formulario) y los %: con la plataforma caída o un valor viejo inconsistente (% guardado menor al del excedente) daba 400 y
+    // el bono SEGUÍA regalando plata. Apagado ⇒ se guarda enabled:false conservando la config vigente, sin validar ni consultar nada.
+    if (b.enabled !== true) {
+      const cur = await getGeneralDepositBonusConfig();
+      await Config.set('generalDepositBonus', { enabled: false, pct: cur.pct, capArs: cur.capArs, excessPct: cur.excessPct, untilDate: cur.untilDate || null, rolloverX: cur.rolloverX, maxBalanceArs: cur.maxBalanceArs }, req.user.username);
+      logger.info(`[bono-general] OFF (por ${req.user.username})`);
+      const c0 = await getGeneralDepositBonusConfig();
+      return res.json({ success: true, ..._generalBonusPublic(c0) });
+    }
     let pct = Math.round(Number(b.pct));
-    const capArs = Math.round(Number(b.capArs) || 0), excessPct = Math.round(Number(b.excessPct) || 0);
-    if (b.enabled !== true && !(pct >= 1)) pct = GENERAL_DEPOSIT_BONUS_DEFAULT.pct; // apagado y sin %: se guarda el de fábrica
+    const capArs = Math.round(Number(b.capArs) || 0), excessPct = Math.round(Number(b.excessPct) || 0); // apagado y sin %: se guarda el de fábrica
     if (!Number.isFinite(pct) || pct < 1 || pct > 200) return res.status(400).json({ error: 'El % del bono tiene que estar entre 1 y 200.' });
     if (!Number.isFinite(capArs) || capArs < 0 || capArs > 100000000) return res.status(400).json({ error: 'El tope tiene que ser un monto entre 0 y $100.000.000 (0 = sin tope).' });
     if (!Number.isFinite(excessPct) || excessPct < 0 || excessPct > pct) return res.status(400).json({ error: 'El % sobre el excedente tiene que estar entre 0 y el % del bono.' });
@@ -13130,7 +13161,7 @@ app.post('/api/admin/general-deposit-bonus', authMiddleware, adminMiddleware, as
       rolloverX = Math.round(Number(b.rolloverX));
       if (!Number.isFinite(rolloverX) || rolloverX < 0 || rolloverX > 50) return res.status(400).json({ error: 'El rollover tiene que estar entre 0 y 50 (vacío = el de siempre).' });
       try {
-        const cfg = await girox.getPlatformConfig();
+        const cfg = await girox.getPlatformConfig({ force: true }); // #240b: al activar, la lista fresca (no la copia en caché)
         const allowed = (cfg && cfg.success && cfg.config && cfg.config.bonus && Array.isArray(cfg.config.bonus.multipliers)) ? cfg.config.bonus.multipliers.map(Number) : null;
         if (!allowed || !allowed.length) return res.status(400).json({ error: 'No se pudo consultar a la plataforma qué rollover permite. Probá de nuevo en un momento o dejá el rollover vacío (usa el de siempre).' });
         if (!allowed.includes(rolloverX)) return res.status(400).json({ error: `Rollover x${rolloverX} no permitido por la plataforma. Permitidos: ${allowed.join(', ')}.` });
@@ -13382,6 +13413,8 @@ async function _generalDepositBonusFor(user, amount, other, agentBonus) {
         if (allowed && allowed.includes(Number(gb.rolloverX))) mult = Number(gb.rolloverX);
         else logger.warn(`[bono-general] rollover x${gb.rolloverX} no confirmado como permitido por la plataforma: se usa el de siempre`);
       } catch (_) { /* queda el de siempre */ }
+      // #240b (auditoría): antes solo quedaba en el log; ahora también una nota interna en el chat (la emite el llamador con la carga acreditada).
+      if (mult == null) out.notes.generalRolloverNote = `⚠️ Bono general: esta carga salió con el rollover DE SIEMPRE y no con el x${gb.rolloverX} configurado, porque no se pudo confirmar que la plataforma lo permita hoy (consulta caída o ya no está en la lista). Si corresponde, revisá el bono en la plataforma.`;
     }
     const rule = _generalBonusRuleText(gb);
     out.win = Object.assign({ pct: gb.pct, bonus: g, source: 'general_deposit_bonus', label: `bono general de carga (${rule})`, claimed: true, general: true,
@@ -13416,7 +13449,9 @@ async function resolveAutoBonus(user, amount, usedBy, opts) {
   if (gen.win || gen.agentWins) {
     if (c.claimed) await c.revert();
     if (gen.win) return gen.win;
-    return Object.assign({}, none, gen.notes);
+    // #240b: `agentWins` viaja al llamador: va el bono del cajero y el reservado (p. ej. el lote) se DEVOLVIÓ ⇒ la carga manual
+    // no tiene que marcar el lote como usado en el bloque ROI (antes lo gastaba igual y el cliente lo perdía).
+    return Object.assign({}, none, gen.notes, { agentWins: true });
   }
   if (!c.claimed) return Object.assign({}, none, gen.notes);
   if (c.settle) await c.settle(bonus);

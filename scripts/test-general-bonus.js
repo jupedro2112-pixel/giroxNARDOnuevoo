@@ -116,6 +116,13 @@ const { until, amount: bonus, cfg: getCfg, decide } = ctx._f;
   sim.cfg = { ...base, rolloverX: 7 };
   r = await decide(user, 10000, 0, 0);
   t('rollover propio NO permitido hoy: sale con el de siempre', r.win && r.win.mult === null);
+  t('#240b rollover no confirmado: deja nota interna para el chat', r.win && /rollover DE SIEMPRE/.test(r.win.generalRolloverNote || ''));
+  sim.cfg = { ...base, rolloverX: 3 };
+  r = await decide(user, 10000, 0, 0);
+  t('#240b rollover confirmado: sin nota', r.win && !r.win.generalRolloverNote);
+  sim.cfg = { ...base };
+  r = await decide(user, 10000, 0, 0);
+  t('#240b sin rollover propio: sin nota', r.win && !r.win.generalRolloverNote);
 
   // saldo máximo
   sim.cfg = { ...base, maxBalanceArs: 500 };
@@ -158,6 +165,22 @@ const { until, amount: bonus, cfg: getCfg, decide } = ctx._f;
   t('el POST es solo del admin general', /app\.post\('\/api\/admin\/general-deposit-bonus'[\s\S]{0,200}_isGeneralAdminReq\(req\)/.test(src));
   t('el POST limita tope, saldo y fecha (máx. ~3 meses)', /capArs > 100000000\) return res\.status\(400\)/.test(src) && /maxBalanceArs > 100000000\) return res\.status\(400\)/.test(src) && /92 \* 24 \* 3600 \* 1000/.test(src));
   t('la ruta está en la sección COMANDOS del staff', /\['\/api\/admin\/general-deposit-bonus', 'write'\]/.test(src));
+  // ── #240b correcciones de la auditoría ──
+  const postI = src.indexOf("app.post('/api/admin/general-deposit-bonus'");
+  const post = src.slice(postI, src.indexOf('\n});', postI));
+  const offI = post.indexOf('if (b.enabled !== true) {');
+  t('#240b apagar se resuelve ANTES de validar % y rollover', offI > 0 && offI < post.indexOf('El % del bono tiene que estar') && offI < post.indexOf('getPlatformConfig'));
+  const offBlk = post.slice(offI, post.indexOf('return res.json', offI));
+  t('#240b apagar no consulta la plataforma y conserva la config vigente', !/girox\./.test(offBlk) && /enabled: false, pct: cur\.pct/.test(offBlk));
+  t('#240b al activar, el rollover se valida con la config FRESCA', /getPlatformConfig\(\{ force: true \}\)/.test(post));
+  t('#240b resolveAutoBonus expone agentWins', /Object\.assign\(\{\}, none, gen\.notes, \{ agentWins: true \}\)/.test(rab));
+  t('#240b carga manual: con agentWins el ROI no gasta el lote', /_effectiveBonus > 0 && !_auto\.general && !_auto\.agentWins\)/.test(dep));
+  t('#240b carga manual: el fueguito sigue igual', /if \(bonusActuallyApplied && !_auto\.general\) \{/.test(dep));
+  t('#240b carga automática: sin bono y repetida sin wagering no es dudosa', /if \(!\(_noBonusNow && _known == null\) && !\(_known != null/.test(hg));
+  const catchBlk = hg.slice(hg.indexOf('if (charged) {'), hg.indexOf('} else {', hg.indexOf('if (charged) {')));
+  t('#240b error local con la carga acreditada ⇒ auto_charged (nunca needs_review) + nota NO la cargues', /matchStatus: 'auto_charged'/.test(catchBlk) && !/matchStatus: 'needs_review'/.test(catchBlk) && /ACREDITADA en la plataforma, pero falló el registro local/.test(catchBlk) && /NO la cargues de nuevo/.test(catchBlk));
+  t('#240b los dos llamadores emiten la nota del rollover no confirmado', (src.match(/_emitAdminOnlyChatNote\(user\.id, user\.username, _auto\.generalRolloverNote\)/g) || []).length === 2);
+  t('#240b la carga manual avisa al panel si fue el bono general', /general: _auto\.general === true/.test(dep));
   const _toMs = /GENERAL_BONUS_BALANCE_TIMEOUT_MS = (\d+)/.exec(src);
   t('el tope de espera de la revisión de saldo no pasa de 3 s', !!_toMs && Number(_toMs[1]) <= 3000);
   const authAt = src.indexOf('const authMiddleware');
@@ -167,6 +190,7 @@ const { until, amount: bonus, cfg: getCfg, decide } = ctx._f;
   const adm = fs.readFileSync(path.join(__dirname, '..', 'public', 'adminprivado2026', 'admin.js'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'adminprivado2026', 'index.html'), 'utf8');
   t('panel: funciones del onclick expuestas en window', /window\.saveGeneralDepositBonusCfg = /.test(adm) && /window\._gbPreview = /.test(adm) && /onclick="saveGeneralDepositBonusCfg\(\)"/.test(html));
+  t('#240b panel: el toast distingue el bono general', /if \(ab\.general\) \{[\s\S]{0,800}bono GENERAL de carga/.test(adm));
   t('panel: todos los campos de la tarjeta existen', ['gbEnabled', 'gbPct', 'gbUntil', 'gbCap', 'gbExcess', 'gbRollover', 'gbMaxBal', 'gbPreview', 'gbSaveBtn'].every((id) => html.includes('id="' + id + '"')));
 
   console.log(`\n${bad ? '❌' : '✅'} bono general: ${ok} OK, ${bad} con error`);
