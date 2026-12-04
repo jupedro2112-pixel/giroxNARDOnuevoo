@@ -134,6 +134,12 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   el bonus del agente y deja nota interna. Registro manual (`createdByAgent` /
   `acquisitionSource:'manual'`) = sin bonos de bienvenida. Ruleta diaria: premios en
   `Config['dailyRoulette']` (panel), % pendiente en `User.dailyRoulettePendingPct`.
+- **Bono GENERAL de carga (#240, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS → "🎉 Bono general
+  de carga", APAGADO por defecto, fecha de fin obligatoria, se apaga solo). Compite DENTRO de `resolveAutoBonus` (`_generalDepositBonusFor`):
+  va EL MAYOR contra el bono automático reservado (si gana, el reservado se devuelve con `revert()`), nunca pisa un bono MAYOR tipeado por el
+  cajero, se ajusta a `bonus.fixed_min/fixed_max` de 1girox (fuera de rango rechaza la carga ENTERA) y trae su rollover (`_auto.mult` +
+  `ignoreGlobalRollover`). Un flujo de carga nuevo que llame a `resolveAutoBonus` tiene que respetar `_auto.general` / `_auto.mult` y emitir
+  los avisos `general*Note` con la carga ya acreditada. Test: `node scripts/test-general-bonus.js`.
 - **Roles:** `user`, `admin` (todo), `depositor` (solo cargas), `withdrawer` (solo
   retiros), `cajero` (cargas + retiros a la vez = unión de depositor y withdrawer, #234 réplica PICAROJA #1126: toda lista de roles
   nueva con depositor/withdrawer lleva también `'cajero'`), `publisher_admin` (solo crea usuarios de su publicista — lockdown via

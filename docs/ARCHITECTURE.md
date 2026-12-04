@@ -905,7 +905,29 @@ VIPCARGAS con su JWT, y el cliente nunca más necesita conocer su clave del casi
   pendiente vale el del agente) y la AUTO-CARGA hgcash (bono adjunto al deposit). Si la
   carga o el bono adjunto fallan → `revert()`. Config en COMANDOS → "Bonos automáticos en
   la carga". Nada de esto se aplica a mano: el botón "Marcar como usado" del panel queda
-  sólo para bonos dados por otra vía.
+  sólo para bonos dados por otra vía. **#240: el BONO GENERAL de carga compite adentro de
+  `resolveAutoBonus`** (ver "Bono general de carga" abajo).
+- **BONO GENERAL DE CARGA** (#240, réplica #267/#268/#270/#270b de BUFFALOGIROX):
+  `Config['generalDepositBonus'] = {enabled, pct, capArs, excessPct, untilDate, rolloverX, maxBalanceArs}`
+  → `getGeneralDepositBonusConfig()` (`active` = prendido + % > 0 + antes del fin del día `untilDate` en hora argentina,
+  `_generalBonusUntilMs`). Default APAGADO; para prenderlo la fecha de fin es obligatoria (máx. ~3 meses) y se apaga solo.
+  Monto: `_generalBonusAmount` = pct% hasta `capArs` (0 = sin tope) + `excessPct`% del resto (es SU tope, no el de `bonusCap`).
+  **Dónde entra:** al final de `resolveAutoBonus(user, amount, usedBy, {agentBonus})`, después de reservar (si hay) UNA fuente
+  pendiente, `_generalDepositBonusFor(user, amount, reservado, agentBonus)` decide: (1) ajusta el general a
+  `bonus.fixed_min/fixed_max` de `girox.getPlatformConfig()` (debajo del mínimo ⇒ sin general; arriba ⇒ recorte; un bono fuera
+  de rango hace que 1girox rechace la CARGA ENTERA); (2) solo sigue si es MAYOR que el reservado (empate ⇒ el reservado); (3) si el
+  cajero tipeó un bono MAYOR ⇒ `agentWins` (va el del cajero); (4) con `maxBalanceArs` > 0 lee el saldo fresco (una lectura, tope
+  3 s `GENERAL_BONUS_BALANCE_TIMEOUT_MS`): saldo ≥ tope ⇒ sin general; sin respuesta ⇒ CON bono y aviso; (5) rollover propio solo
+  si está en `bonus.multipliers` hoy (si no, el de siempre). Si gana el general (o el cajero), el reservado se DEVUELVE con su
+  `revert()` (no se llama su `settle`): le queda al cliente para otra carga. El general no se reserva por cliente (es una regla).
+  Resultado: `{ source:'general_deposit_bonus', general:true, mult, … }` + avisos `generalSkippedNote` / `generalRangeNote` /
+  `generalUncheckedNote` que emite cada llamador con la carga YA acreditada. Los dos llamadores mandan
+  `bonusMultiplier: mult` + `ignoreGlobalRollover:true` si hay rollover propio. Carga manual: con el general no se marca usada la
+  promo (`PromoBonus`) ni el premio del fueguito. Auto-carga (`hgcashAutoCarga`): `charged = true` apenas la plataforma confirma;
+  un resultado `duplicate` sigue el camino normal solo si `result.data.wagering.bonus` informa el MISMO bono; si no (`_hgDupUnsure`)
+  registra el informado (o $0), devuelve el bono reservado y deja aviso. Panel: tarjeta "🎉 Bono general de carga" en COMANDOS;
+  `GET/POST /api/admin/general-deposit-bonus` (POST solo `_isGeneralAdminReq`). Decisiones del owner: con rollover sobre un bono
+  activo, 1girox PISA el anterior; aplica a TODA carga manual (también "sin transferencia"). Test: `node scripts/test-general-bonus.js`.
 - **Registro MANUAL sin bienvenida** (2026-09-18): `_welcomeBonusEligible(u)` = no
   `createdByAgent` ni `acquisitionSource:'manual'`. Sin eso no hay bono por instalar la
   app (cartel oculto, claim `MANUAL_SIGNUP`) ni código de bienvenida (`MANUAL_SIGNUP`).
@@ -1162,6 +1184,8 @@ El backfill de `usernameLower` corre en CADA arranque (idempotente) y setea
 - **Bono automático = una sola fuente por carga y con tope**: `resolveAutoBonus` reserva
   atómico y `revert()` si falla; el bonus tipeado por el agente se pisa cuando hay bono
   pendiente (nota interna). No volver a poner "avisale al agente" en los textos.
+  #240: el bono general compite ahí mismo (va el mayor, nunca se suman); un bono general que gana
+  devuelve el reservado y NO pisa un bono MAYOR del cajero. `_auto.general` = salió el general.
 - **Rollover GLOBAL encendido ⇒ el rollover de cada card se ignora** (#220): un flujo
   nuevo que acredite plata que NO es bono (comisiones, devoluciones) tiene que pasar
   `ignoreGlobalRollover:true` o saldrá con rollover. Y al revés: no "arreglar" un flujo

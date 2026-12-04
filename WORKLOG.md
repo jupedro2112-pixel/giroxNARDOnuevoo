@@ -4,7 +4,57 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-11-25**
+> **Última actualización: 2026-12-04**
+
+## Sesión 2026-12-04
+
+### 240. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, sin cargarlo a mano — réplica #267 / #268 / #270 / #270b de BUFFALOGIROX — admin-sw v73
+- **Origen:** réplica del bono general de BUFFALOGIROX (commits `1da17af`, `08a41f0` + `aa84238`, `acfd5f3`, `de6ec7f`), con las
+  correcciones de sus dos auditorías ya incluidas. Pedido del owner allá: "un 20% en todas las cargas hasta el 30 sin cargarlo a mano; si
+  tiene varios bonos, el mayor; tope por carga y % para el resto; rollover configurable; sin bono si ya tiene cierto saldo".
+- **Qué hace:** `Config['generalDepositBonus'] = { enabled, pct, capArs, excessPct, untilDate, rolloverX, maxBalanceArs }`, APAGADO por
+  defecto; para prenderlo la fecha de fin es obligatoria (vale hasta las 23:59:59 ART de ese día, máximo ~3 meses) y se apaga solo. Tarjeta
+  "🎉 Bono general de carga" en COMANDOS (debajo de "Bonos automáticos en la carga"); `GET/POST /api/admin/general-deposit-bonus` (POST solo
+  admin general, sumado a `STAFF_SECTION_API.commands`). Monto: pct% hasta el tope (0 = sin tope) + % del resto.
+- **ADAPTACIÓN (acá no hay `_pendingBonusFor` / `_settlePendingBonuses` / `claimAutoPromoPercent` / lotes `_peekAutoPromoAmount`):** acá el
+  bono automático de la carga es `resolveAutoBonus`, que reserva atómico UNA sola fuente (app → código de bienvenida → ruleta diaria →
+  historia → PromoBonus/lote) y la devuelve con `revert()` si la carga falla. El general entra AL FINAL de `resolveAutoBonus`
+  (`_generalDepositBonusFor`): si es MAYOR que la fuente reservada, la reservada se DEVUELVE (revert, sin su settle) y va el general; empate
+  ⇒ queda la reservada. Como la fuente es única, "va el mayor" compara contra ESA (la cadena no mira las demás fuentes que el cliente tenga
+  sin reservar). Lo usan los dos caminos de carga de siempre: `/api/admin/deposit` (manual, incluye "sin transferencia") y
+  `hgcashAutoCarga` (hgcash y Finpro). El bono viaja NATIVO dentro del depósito (`bonusAmount` + `bonusMultiplier`, una sola operación,
+  misma reference): no hay operación aparte.
+- **Bono tipeado por el cajero:** acá un bono automático PENDIENTE pisa lo que tipee el cajero (comportamiento previo, sin cambios). Con el
+  general: si el cajero tipeó uno MAYOR que el general, va el del cajero y la fuente reservada se devuelve (`agentWins`); si tipeó uno menor
+  o igual, va el general ("se SUBIÓ" en la nota interna).
+- **Rollover:** vacío = el de siempre (`getGiroxBonusMultiplier`, incluye el global). Con número se valida al guardar contra
+  `bonus.multipliers` de 1girox y otra vez en cada carga; viaja como `bonusMultiplier` con `ignoreGlobalRollover:true`. (Acá el mensaje al
+  cliente no informa rollover, así que no hubo que tocarlo.)
+- **Saldo máximo (#268):** con `maxBalanceArs` > 0 y solo cuando el general iba a ganar, se lee el saldo fresco (una lectura, tope 3 s).
+  Saldo ≥ tope ⇒ sin general + aviso interno. Sin respuesta a tiempo ⇒ CON bono + aviso "sin revisar el saldo". Se compara el saldo TOTAL.
+- **Límites de 1girox (#270):** el general se ajusta a `bonus.fixed_min/fixed_max` ANTES de compararse (debajo del mínimo ⇒ sin general;
+  arriba del máximo ⇒ recorte, con aviso), porque un bono fuera de rango hace rechazar la carga ENTERA.
+- **Carga automática repetida (#270/#270b):** `charged = true` apenas la plataforma confirma (antes, tras actualizar movimiento y
+  comprobante). Un `duplicate` sigue el camino normal solo si `wagering.bonus` informa el MISMO bono; si informa otro o nada
+  (`_hgDupUnsure`) se registra el informado (o $0), la fuente reservada se DEVUELVE (sigue pendiente), no se manda la nota de bono
+  automático y queda un aviso para revisar. **Agregado de acá:** con `wagering` presente pero sin objeto `bonus` se toma $0 informado
+  (si no, cada duplicado sin bono dejaba el aviso). Esto vale para todo bono automático, no solo el general.
+- **Carga manual:** con el general aplicado no se marca usada la promo (`PromoBonus`) ni el premio del fueguito; el aviso del bono fallido
+  no dice "vuelve a quedar pendiente". Bonificación registrada con `metadata.source:'general_deposit_bonus'`.
+- **Lo que NO había para respetar acá:** no existe "🚫 sin bonos automáticos" (`noAutoBonus`) ni el chequeo de multicuenta por banco en la
+  carga (solo comentarios); los flags `INACTIVIDAD_DISABLED` / `BONUS_STRATEGY_DISABLED` / `CHARGE_BONUSES_DISABLED` son de otros bonos.
+  ⇒ el general lo recibe cualquier cliente en cualquier carga.
+- **Decisiones del owner (en BUFFALOGIROX, 2026-12-04), quedan igual:** un general con rollover sobre un bono activo PISA lo que quedaba
+  del anterior (lo hace 1girox); se aplica a toda carga manual, también las "sin transferencia".
+- **Validado:** `node --check` (server.js, admin.js, admin-sw.js), `check-tdz` OK, sin funciones duplicadas, `scripts/test-general-bonus.js`
+  (60: fecha, monto, config y la decisión "va el mayor" corrida con la plataforma simulada — mínimo/máximo, rollover, saldo, timeout, cajero —
+  más candados en el código) y los demás `scripts/test-*.js`.
+- **NO probado:** nada contra 1girox real, ni con el server levantado (no hay node_modules), ni el panel en un navegador. No se sabe si
+  `wagering.bonus` viene en un `duplicate` ni el nombre exacto del campo del monto (se aceptan `amount` y `bonus_amount`).
+  **Sin corregir (igual que en la fuente):** dos transferencias simultáneas del mismo cliente leen el mismo saldo previo; no hay red
+  "reintentar sin bono" si igual llega un `bonus_out_of_range`; si tras `charged = true` falla la actualización del movimiento en Mongo,
+  el movimiento queda en `claiming` (no se recarga; hay que mirarlo a mano). A diferencia de la fuente, acá no hay bono de "1ª carga" que se
+  pierda: la fuente que pierde contra el general se devuelve y le queda al cliente para otra carga.
 
 ## Sesión 2026-11-25
 
