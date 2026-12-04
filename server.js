@@ -27443,7 +27443,7 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
     if (!(amount > 0)) return res.status(400).json({ error: 'El premio no tiene monto en plata.' });
     const cfg = await _sorteosCfg(); const s = cfg[key] || {};
     const label = kind === 'mid' ? 'sorteo quincenal del ' + date + ' (' + (s.title || key) + ')' : (d.title || 'SORTEO EXTRA') + ' (' + (s.title || key) + ' ' + periodKey + ')';
-    const user = await User.findOne({ id: userId }).select('id username isBlocked').lean();
+    const user = await User.findOne({ id: userId }).select('id username isBlocked fcmToken fcmTokens notifPrefs').lean(); // #241c: con los tokens — sin ellos la push de "premio acreditado" nunca salía
     const txArgs = (credit, txId) => ({ user, amount, label, ref, key, periodKey, kind, date, credit, txId, admin: req.user });
     if (d.paid && d.paid[userId]) { // ya marcado: si falta su Transaction (corte viejo), se crea ahora
       const pd = d.paid[userId]; let txMissing = false;

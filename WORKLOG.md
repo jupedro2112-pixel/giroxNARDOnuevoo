@@ -6274,3 +6274,4 @@ commits `0f22895` + `c01b064` de allá) — admin-sw v72:**
 - No hay `node_modules` en el entorno local del owner (Tails) → sólo se puede validar con
   `node --check` (syntax), no correr el server.
 - **#241b (auditoría independiente de la réplica, sin nada grave):** los titulares PROPIOS para la exclusión "multicuenta por banco" del sorteo ahora se reconocen aunque el banco los escriba distinto (uno contiene al otro: `_sorteoIsOurKey`), incluyen la cuenta Finpro de SSM (`_fpList()`) y una lista a mano `Config['ourHolders']` (array de nombres). Ante la duda no se excluye: la exclusión queda fija al publicar la huella. Pendiente conocido: los movimientos hgcash anteriores al deploy no tienen `fromKey`.
+- **#241c (hallado por la auditoría de la réplica en PAUTANUEVA):** el pago del premio leía al ganador sin sus tokens de notificación ⇒ la push de "premio acreditado" nunca salía (el mensaje del chat sí). Ahora el `select` trae `fcmToken fcmTokens notifPrefs`.
