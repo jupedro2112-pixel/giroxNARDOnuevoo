@@ -12374,7 +12374,7 @@ async function initializeData() {
     if (!adminInitialPassword) {
       logger.warn('⚠️ No se creó el admin inicial porque ADMIN_PASSWORD no está configurado. Crealo manualmente vía API o configura la variable de entorno.');
     } else {
-      const adminPassword = await bcrypt.hash(adminInitialPassword, 12);
+      const adminPassword = adminInitialPassword; // #241d (prueba real; igual que BUFFALOGIROX #225): en claro — el pre-save del modelo la hashea. Antes quedaba con doble hash y el admin inicial de una base NUEVA no podía entrar.
       // try/catch a propósito: si la base YA tiene un admin con accountNumber
       // ADMIN001 pero OTRO username (típico: se cambió ADMIN_USERNAME en el env
       // apuntando a una base ya sembrada), el create choca con E11000 y ANTES
