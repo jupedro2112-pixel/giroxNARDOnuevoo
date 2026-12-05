@@ -26894,8 +26894,17 @@ async function _sorteoFrozenGet(fk) {
 }
 // #241b (auditoría): ante la duda NO se excluye — un titular nuestro escrito distinto por el banco ("TECNO SYNTRA S.A.S." vs "Tecno Syntra")
 // se reconoce igual (uno contiene al otro, como `_isOurHolder` de la fuente). Excluir de más es irreversible una vez publicada la huella.
+// #241e (prueba real): mismo titular aunque cambie la puntuación / los espacios ("CUENTA PROPIA S.A." = "Cuenta Propia SA").
+// Sólo se usa para reconocer titulares NUESTROS (ante la duda, no se excluye a nadie del sorteo).
+function _holderCompactEq(a, b) {
+  const c = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const ca = c(a), cb = c(b);
+  if (ca.length < 6 || cb.length < 6) return false;
+  return ca === cb || ca.includes(cb) || cb.includes(ca);
+}
 function _sorteoIsOurKey(k, ours) {
   if (ours.has(k)) return true;
+  for (const o of ours) { if (_holderCompactEq(k, o)) return true; }
   for (const o of ours) { if (o.length >= 5 && k.length >= 5 && (k.includes(o) || o.includes(k))) return true; }
   return false;
 }
