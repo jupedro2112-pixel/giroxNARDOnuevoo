@@ -524,6 +524,30 @@ const userSchema = new mongoose.Schema({
     default: null
   },
 
+  // ── #242 CBU POR DNI ──────────────────────────────────────────────────────────
+  // DNI del cliente (texto de 7–8 dígitos, sin ceros a la izquierda; SIEMPRE el DNI, nunca el CUIT/CUIL: lo normaliza
+  // `dniCbu.dniFromIdDoc`) y modo manual del CBU. Dato personal sensible:
+  //   · `select: false` ⇒ NINGUNA consulta los trae salvo que los pida a propósito (`+dni`): no salen hacia la app, los
+  //     publicistas ni las exportaciones aunque devuelvan el usuario entero.
+  //   · SIN valor por defecto ⇒ con la función apagada no se escribe nada en ningún usuario.
+  // Los escribe SOLO el bloque `#242 CBU POR DNI` de server.js. Ninguna ruta del cliente acepta DNI ni modo.
+  dni: { type: String, select: false },
+  dniSource: { type: String, select: false },     // 'manual' (admin general) > 'bank' (CUIT/CUIL del originante) > 'comprobante' (IA)
+  dniAt: { type: Date, select: false },
+  dniRef: { type: String, select: false },        // rastro del origen: 'mov:<movementId>' | 'comp:<comprobanteId>' | 'admin:<usuario>'
+  dniPrev: { type: String, select: false },       // DNI anterior cuando una fuente más confiable lo reemplazó
+  dniPrevSource: { type: String, select: false },
+  dniPrevAt: { type: Date, select: false },
+  dniOther: { type: String, select: false },      // último documento DISTINTO que llegó y NO se aplicó (p. ej. cuenta de un familiar)
+  dniOtherSource: { type: String, select: false },
+  dniOtherRef: { type: String, select: false },
+  dniOtherAt: { type: Date, select: false },
+  dniOtherCount: { type: Number, select: false },
+  dniSharedSeen: { type: String, select: false }, // último DNI que NO se asignó por estar ya en muchas cuentas (para avisar una sola vez)
+  cbuMode: { type: String, select: false },       // 'special' | 'normal' | (ausente / 'auto' = según el DNI)
+  cbuModeBy: { type: String, select: false },
+  cbuModeAt: { type: Date, select: false },
+
   // Bono one-time por instalar la app (PWA). Se reclama una sola vez, estando
   // dentro de la app instalada (standalone).
   //
@@ -701,6 +725,12 @@ const userSchema = new mongoose.Schema({
 });
 
 // Índices compuestos
+// #242 CBU por DNI: "¿en cuántas cuentas está este DNI?" (chequeo cruzado). Parcial: solo usuarios que tienen DNI.
+// #242: índices PARCIALES por existencia (casi ningún usuario tiene estos campos). El filtro es `$exists:true` y no
+// `$type:'string'`: con `$type` el planificador NO usa el índice para `{ dni: X }` (medido: recorría toda la colección).
+// Llevan nombre propio para no chocar con una definición anterior del mismo campo si alguna base llegó a crearla.
+userSchema.index({ dni: 1 }, { name: 'dni_exists_1', partialFilterExpression: { dni: { $exists: true } } });
+userSchema.index({ cbuMode: 1 }, { name: 'cbuMode_exists_1', partialFilterExpression: { cbuMode: { $exists: true } } });
 userSchema.index({ phone: 1 });
 userSchema.index({ role: 1, createdAt: -1 });
 userSchema.index({ isActive: 1, role: 1 });

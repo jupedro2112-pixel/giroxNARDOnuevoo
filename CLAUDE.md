@@ -55,6 +55,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 - `src/services/giroxService.js` — **cliente ÚNICO de la Partner API** (altas, saldo,
   cargas, retiros, bonos, cambio de clave y login único/SSO).
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#235; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
+- `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#242, llave `dniCbu`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §12.
 - `src/services/giroxUserLinkService.js` — resuelve y cachea `User.giroxUserId`.
 - `src/services/giroxPublisherKeys.js` — alta de jugadores con la API key del publicista.
 - `src/utils/periodRanges.js` — rangos de fecha (ayer / semana / mes) en hora argentina.
@@ -143,6 +144,21 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   CAMPO, nunca el objeto entero; todo sorteo es huella → semilla con tiempos fijos (sin "adelantar") y la semilla nunca sale antes de
   revelar. La multicuenta por banco usa `BankMovement.fromKey` (no quitarlo del webhook de hgcash ni de Finpro). Detalle en
   `docs/ARCHITECTURE.md` §10.4. Tests: `node scripts/test-sorteos-{rules,server,front}.js`.
+- **CBU por DNI (#242, réplica del #242 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `dniCbu` + `Config['dniCbu']`):** todo lugar
+  NUEVO que le muestre o le valide el CBU a un cliente pasa por la función central `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo).
+  El especial vive solo en `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las cuentas de un banco (es una cuenta SIN
+  carga automática). `User.dni` guarda SIEMPRE el DNI (nunca CUIT/CUIL), sale solo de `dniCbu.dniFromIdDoc` sobre un campo de ORIGEN,
+  jerarquía manual > banco > comprobante, sin pisar. **Defensas que no se aflojan sin el owner:** el banco enseña solo con la carga
+  AUTOMÁTICA de una entrante (`LINK_SOURCES` / `LINK_STATES`; nunca lo cargado a mano ni un saliente); el comprobante solo si el DESTINO
+  leído es una cuenta nuestra y el origen / ordenante no somos nosotros; Finpro solo con clave de origen inequívoca o la marca
+  `fromCUITSource`. ⚠️ En este repo el movimiento NO guarda `chargeSource`: `_dniCbuLinkOf` toma por carga automática un movimiento
+  `auto_charged` con comprobante vinculado (hoy solo lo escribe `hgcashAutoCarga`); **si se agrega una asignación a mano que deje
+  `auto_charged`, tiene que escribir `chargeSource` ≠ `'auto'` en el movimiento.** Aprender el DNI va SIN `await` en los flujos de carga.
+  Los campos `dni*` / `cbuMode*` son `select:false`: no mandarlos a la app, a publicistas ni a un log en claro (`maskDni`; en el registro
+  del staff lo tapa `^dni$` de `_AUDIT_SECRET_RX`); las notas internas del chat no llevan el DNI (las ve `comunidad`). Roles por lista de
+  permitidos: config / DNI a mano / recorrida = admin GENERAL (`_isGeneralAdminReq`); ver = admin, depositor, withdrawer, cajero; modo =
+  admin, depositor, cajero. No renombrar `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====`. Detalle en
+  `docs/ARCHITECTURE.md` §12. Test: `node scripts/test-dni-cbu.js`.
 - **Bono GENERAL de carga (#240, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS → "🎉 Bono general
   de carga", APAGADO por defecto, fecha de fin obligatoria, se apaga solo). Compite DENTRO de `resolveAutoBonus` (`_generalDepositBonusFor`):
   va EL MAYOR contra el bono automático reservado (si gana, el reservado se devuelve con `revert()`), nunca pisa un bono MAYOR tipeado por el
@@ -282,6 +298,10 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
+  ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
+  por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida. Y nunca
+  se le anota a un cliente el documento de una cuenta NUESTRA ni el de un tercero por un vínculo hecho a mano ("que no sea un descontrol").
 - **Sorteos — quién ve y quién toca (owner, 2026-12-05):** la sección Sorteos del panel la pueden VER todos los roles del panel; configurar y acreditar premios, solo el admin general (sea o no el owner). No restringir la lectura ni abrir la escritura sin que lo pida.
 - **Reenvío de webhooks de hgcash (owner, 2026-12-05):** el destino por defecto del reenvío (a otra app) es INTENCIONAL: sirve para usar la misma cuenta hgcash en dos apps. No quitarlo ni cambiarlo sin que el owner lo pida.
 
