@@ -1000,7 +1000,8 @@ app.use(_staffAuditMiddleware); // #245
 // ============================================================================================================
 const STAFF_PERM_KEYS = ['admin', 'depositor', 'withdrawer', 'cajero', 'comunidad'];
 const STAFF_SECTION_API = {
-  chats: [['/api/admin/conversations', 'all'], ['/api/admin/chats', 'all'], ['/api/admin/chat-status', 'all'], ['/api/admin/close-chat', 'all'], ['/api/admin/send-to-open', 'all'], ['/api/admin/send-to-payments', 'all'], ['/api/admin/send-to-community', 'all']],
+  chats: [['/api/admin/conversations', 'all'], ['/api/admin/chats', 'all'], ['/api/admin/chat-status', 'all'], ['/api/admin/close-chat', 'all'], ['/api/admin/send-to-open', 'all'], ['/api/admin/send-to-payments', 'all'], ['/api/admin/send-to-community', 'all'],
+    ['/api/admin/dni-cbu/user', 'all']], // #242: la ficha del DNI y el modo viven en el cartel del CHAT: con Chats oculto, 403
   chatDelays: [['/api/admin/chat-delays', 'all']],
   users: [['/api/admin/users', 'exact'], ['/api/admin/users/export', 'all']],
   transactions: [['/api/admin/transactions', 'all']],
@@ -5143,6 +5144,11 @@ async function _dniCbuComprobanteDest(cfg, comp) {
  * cuenta nuestra, con origen y ordenante que no son nuestros). Corre DESPUÉS de crear el comprobante y sin que nadie lo
  * espere: no demora el matcheo ni la carga automática, y un fallo acá no afecta nada. Nunca tira.
  */
+// La marca `special` del botón CBU es parte del cartel del chat: a quien tiene la sección Chats OCULTA (👁️ Qué ve cada tipo
+// de admin) no se le devuelve. Solo se consulta cuando el CBU enviado fue el especial (función prendida). Ante un error: oculto.
+async function _dniCbuChatsHidden(req) {
+  try { const u = req && req.user; if (!u) return true; return (await _hiddenSectionsFor({ id: u.userId, username: u.username, role: u.role, team: u.team })).includes('chats'); } catch (_) { return true; }
+}
 async function _dniCbuLearnFromComprobante(cfg, comp, payerDocs) {
   try {
     if (!cfg || !comp || !comp.userId || !payerDocs || !payerDocs.originDoc) return null;
@@ -5197,8 +5203,9 @@ async function _dniCbuDecorateUsers(req, users) {
 }
 
 // Middlewares del panel: sesión → rol de panel → llave → lista de PERMITIDOS (un rol nuevo nace sin permiso).
-// ADAPTACIÓN DE ESTE REPO: "admin general" = rol admin SIN equipo (`_isGeneralAdminReq`, como Sorteos y el bono general): un
-// admin de equipo no configura, no corrige el DNI ni corre la recorrida. `cajero` (= depositor + withdrawer) ve el cartel y cambia el modo.
+// ADAPTACIÓN DE ESTE REPO: config / DNI a mano / recorrida piden además `_isGeneralAdminReq` (como Sorteos y el bono general). Hoy
+// acá no hay equipos (ningún token trae `team`), así que equivale a `role === 'admin'`: el chequeo extra es inofensivo.
+// `cajero` (= depositor + withdrawer) ve el cartel y cambia el modo.
 const _dniCbuGate = async (req, res, next) => {
   try { if (!(await featureFlags.isOn('dniCbu'))) return _dniCbuOff(res); next(); } catch (_) { res.status(500).json({ error: 'Error del servidor' }); }
 };
@@ -5522,7 +5529,7 @@ app.post('/api/admin/send-cbu', authMiddleware, adminMiddleware, async (req, res
       }, 100);
     }
     
-    res.json((_cfu.special && dniCbu.canView(req.user.role)) ? { success: true, message: 'CBU ESPECIAL enviado', special: true } : { success: true, message: 'CBU enviado' }); // #242: la marca solo a los roles que ven el cartel
+    res.json((_cfu.special && dniCbu.canView(req.user.role) && !(await _dniCbuChatsHidden(req))) ? { success: true, message: 'CBU ESPECIAL enviado', special: true } : { success: true, message: 'CBU enviado' }); // #242: la marca solo a los roles que ven el cartel
   } catch (error) {
     console.error('Error enviando CBU:', error);
     res.status(500).json({ error: 'Error enviando CBU' });

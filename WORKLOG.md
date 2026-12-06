@@ -10,8 +10,8 @@
 
 ### 242. 🪪 CBU por DNI — a los clientes de un rango de DNI se les muestra un CBU ESPECIAL — réplica del #242 / #242b / #242c de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — admin-sw v76 (PWA sin cambios, sigue v124)
 
-**Estado: en la rama `dni-cbu`, SIN commit (réplica hecha por un subagente; falta que el owner / la sesión principal la revise y la
-suba). No toca `giroxService.js`, sorteos ni ningún motor de plata. Desplegar no cambia nada: la llave nace apagada.**
+**Estado: en la rama `dni-cbu` (réplica hecha por un subagente y auditada aparte; ver "Correcciones de la auditoría" abajo). No toca
+`giroxService.js`, sorteos ni ningún motor de plata. Desplegar no cambia nada: la llave nace apagada.**
 
 **Pedido del dueño (2026-12-06):** identificar a cada cliente por su DNI; los que caen en un rango configurable ven un CBU especial
 (cuenta SIN carga automática: se acredita a mano y el cajero ve un cartel); el resto y los de DNI desconocido ven el CBU de siempre.
@@ -38,11 +38,13 @@ titular y lo anote mal al cliente".
    las cargas para no escribir nada nuevo con la llave apagada (y para que la recorrida sirva sobre lo histórico).
 2. **Rol `cajero`** (#234: depositor + withdrawer): ve el cartel y cambia el modo (`ROLES_VIEW` / `ROLES_MODE` de `dniCbu.js`, único
    cambio de ese archivo; también en `_dniCbuCanView` del panel).
-3. **Admin general = rol admin SIN equipo.** Config, DNI a mano y recorrida exigen además `_isGeneralAdminReq` (como Sorteos y el bono
-   general de este repo). Un admin de equipo ve el cartel y cambia el modo, nada más (`can.admin:false` en la ficha).
+3. **Admin general.** Config, DNI a mano y recorrida exigen `dniCbu.canAdmin(role)` y además `_isGeneralAdminReq` (como Sorteos y el
+   bono general de este repo). En este repo los equipos NO existen (`User` no tiene `team` y ningún token lo emite), así que hoy
+   `_isGeneralAdminReq` equivale a `role === 'admin'`: el chequeo extra es inofensivo y queda por si algún día se suman equipos.
 4. **Registro del staff.** Este repo guarda en `StaffAudit` el cuerpo de cada escritura del staff: se sumó `^dni$` a
    `_AUDIT_SECRET_RX` para que el DNI cargado a mano quede `***` (en la fuente ese registro no existe).
-5. **Secciones ocultas (#233):** `/api/admin/dni-cbu/config` y `/backfill` van en `STAFF_SECTION_API.commands` (escritura).
+5. **Secciones ocultas (#233, "👁️ Qué ve cada tipo de admin"):** `/api/admin/dni-cbu/config` y `/backfill` van en
+   `STAFF_SECTION_API.commands` (escritura); la ficha y el modo (`/api/admin/dni-cbu/user/*`) van en `chats` (toda la ruta).
 6. **IA de comprobantes por texto.** Acá no hay salida estructurada ni esquema: `PROMPT_DOCS` = `PROMPT` + los dos campos + las dos
    claves del JSON. Sin `opts.payerDoc` el pedido es byte a byte el de siempre. `_docsRequest` exporta solo los dos textos.
 7. **Sin IA de auditoría del chat** (`_systemFactsForAi` / `_factsCache` no existen): ese enganche no aplica.
@@ -64,13 +66,29 @@ NUESTROS" al activar; (7) acá la IA de comprobantes es `claude-haiku-4-5` sin s
 la de la fuente (ante la duda la regla descarta, pero conviene mirar las primeras lecturas); (8) el webhook de Finpro no se probó de
 punta a punta (solo regla + parser, como en la fuente); (9) el panel no se probó con navegador real (bloque ejecutado con DOM mínimo).
 
+**Correcciones de la auditoría de esta réplica (2026-12-06):**
+- **Ficha del DNI y modo respetan las secciones ocultas** (hallazgo MEDIA, ejecutado): con Chats oculto a un rol, `GET
+  /api/admin/dni-cbu/user/:id` devolvía el DNI y `POST …/mode` funcionaba. Ahora `['/api/admin/dni-cbu/user', 'all']` está en
+  `STAFF_SECTION_API.chats` (403 `SECTION_HIDDEN`; el cartel del panel se esconde sin error) y el botón CBU (`send-cbu`, que no cuelga
+  de ninguna sección) no devuelve `special` a quien tiene Chats oculto (`_dniCbuChatsHidden`).
+- **`PROMPT_DOCS` ya no corta el arranque:** si un cambio de `PROMPT` saca un ancla queda `null`, se avisa una vez por log y no se
+  piden documentos (se pierde solo la fuente "comprobante"; el pedido es el de siempre).
+- **Pedir documentos no puede dejar en error un comprobante:** con documentos pedidos, si la lectura de siempre no pudo (dos objetos,
+  objeto + frase), se toma el primer objeto JSON balanceado que sea la lectura (`parseFirstJsonObject`). El camino apagado no cambia.
+- **`rawText` por lista blanca:** con documentos pedidos, lo que se guarda se arma solo con las 11 claves de siempre y valores
+  escalares; si la IA contestó una lista, envolvió el objeto o anidó algo ⇒ `null` (antes el borrado miraba solo el primer nivel y el
+  documento podía quedar en `Comprobante.rawText`).
+- **Tests nuevos con mutación:** secciones ocultas, defensa `autoOk` (`skip:'own_unknown'`), distintivo por rol, rescate y lista blanca.
+- **Informado, sin tocar (es de `main`):** un aviso de hgcash con `fromCUIT` que no es texto (objeto) contesta 500 por el cast del
+  esquema `BankMovement`; pasa igual en `main` (medido en los dos).
+
 **Verificación (2026-12-06):** `node --check` de todo lo tocado; `node scripts/check-tdz.js` OK; `function` duplicadas vacío en
-`server.js` y `admin.js`; `node scripts/test-dni-cbu.js` 316 OK (port del test de la fuente con control de mutación + las
+`server.js` y `admin.js`; `node scripts/test-dni-cbu.js` 340 OK (port del test de la fuente con control de mutación + las
 adaptaciones marcadas «ADAPTACIÓN»); los 14 `scripts/test-*.js` exit 0. E2E local con el `server.js` real (mongod en memoria, 1girox
-falsa, IA falsa, todo en 127.0.0.1): llave apagada = 16 salidas idénticas a `main` (CBU por las 4 vías, carga automática, comprobante,
-pedido a la IA byte a byte, claves de `User` / `BankMovement` / `Comprobante`); prendida 22/22 (sin DNI → normal; carga automática con
+falsa, IA falsa, todo en 127.0.0.1): llave apagada = 17 salidas idénticas a `main` (CBU por las 4 vías, carga automática, comprobante,
+pedido a la IA byte a byte, claves de `User` / `BankMovement` / `Comprobante`); prendida 24/24 (sin DNI → normal; carga automática con
 CUIT en rango → especial; 95M → normal; documento nuestro → nada; modo manual; DNI a mano; comprobante de un pago nuestro NO enseña;
-comprobante hacia nosotros sí; comprobante al CBU especial fuera del matcheo; recorrida; apagar de nuevo).
+comprobante hacia nosotros sí; comprobante al CBU especial fuera del matcheo; recorrida; la IA contesta dos objetos → carga sola igual; Chats oculto → ficha / modo 403 y sin `special`; apagar de nuevo).
 
 **Archivos:** `server.js`, `src/services/dniCbu.js` (nuevo), `src/services/featureFlags.js`, `src/services/comprobanteAiService.js`,
 `src/models/{User,BankMovement,Comprobante}.js`, `public/adminprivado2026/{admin.js,index.html}`, `public/admin-sw.js` (v76),

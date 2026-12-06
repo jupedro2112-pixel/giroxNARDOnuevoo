@@ -681,6 +681,17 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   t('lista: distintivo solo a quien ve el especial, sin mandar el DNI', lst.find((x) => x.id === 'u-in').cbuSpecial === 'dni' && lst.find((x) => x.id === 'u-forced').cbuSpecial === 'manual' && !('cbuSpecial' in lst.find((x) => x.id === 'u-out')) && !('cbuSpecial' in lst.find((x) => x.id === 'u-staff')) && !JSON.stringify(lst).includes('45000000'));
   const lst2 = E.W.users.map((x) => ({ id: x.id, role: x.role })); await E.X._dniCbuDecorateUsers({ user: as('comunidad') }, lst2); await E.X._dniCbuDecorateUsers({ user: as('publisher_admin') }, lst2);
   t('lista: comunidad y publicistas no reciben el distintivo', !JSON.stringify(lst2).includes('cbuSpecial'));
+  // Auditoría de la réplica: el distintivo por ROL (la mutación "para todos" no se notaba)
+  {
+    const got = {};
+    for (const role of ['admin', 'depositor', 'withdrawer', 'cajero', 'comunidad', 'publisher_admin', 'user', undefined]) { const Y = base(); const l = Y.W.users.map((x) => ({ id: x.id, role: x.role })); await Y.X._dniCbuDecorateUsers({ user: role ? as(role) : {} }, l); got[String(role)] = JSON.stringify(l).includes('cbuSpecial'); }
+    t('lista: el distintivo va SOLO a admin, cargas, retiros y cajero (comunidad, publicistas, clientes y sin rol: nunca)', JSON.stringify(got) === JSON.stringify({ admin: true, depositor: true, withdrawer: true, cajero: true, comunidad: false, publisher_admin: false, user: false, undefined: false }));
+    const Ym = base({ src: mut(block, ' || !req.user || !dniCbu.canView(req.user.role)) return;', ') return;') }); const lm = Ym.W.users.map((x) => ({ id: x.id, role: x.role })); await Ym.X._dniCbuDecorateUsers({ user: as('comunidad') }, lm);
+    t('mutación: el distintivo para todos los roles → se nota', JSON.stringify(lm).includes('cbuSpecial'));
+    const outside = srv.replace(block, '');
+    t('lista: fuera del bloque nadie escribe `cbuSpecial`; la lista de usuarios lo pone solo con la función del bloque y el pedido de la SESIÓN', !/cbuSpecial/.test(outside) && (outside.match(/_dniCbuDecorateUsers\(/g) || []).length === 1 && /await _dniCbuDecorateUsers\(req, users\);/.test(outside));
+    t('mutación: si la lista marcara a todos sin pasar por la función → se nota', /cbuSpecial/.test(mut(outside, 'await _dniCbuDecorateUsers(req, users);', "users.forEach((u) => { u.cbuSpecial = 'dni'; });")));
+  }
   // recorrida
   E = base({ movs: [
     mvIn({ movementId: 'b1', matchedUserId: 'u-none', createdAt: new Date('2026-11-01T10:00:00Z') }),
@@ -726,6 +737,16 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('H1.2: los documentos propios del banco van con memoria (una sola pasada de 2 consultas)', Z.W.aggs === 2);
     Z = h1({ aggDown: true }); const oa = await Z.X._dniCbuOwnAuto();
     t('H1.2: si esa consulta falla no rompe nada (queda lo anterior y se anota)', Array.isArray(oa.docs) && oa.docs.length === 0 && Z.W.logs.some((l) => /documentos propios del banco/.test(l)));
+    // Auditoría de la réplica: la defensa `autoOk` (documentos propios del banco todavía sin leer ⇒ del comprobante NO se aprende)
+    {
+      const compOk = Object.assign(payoutComp('ANA GOMEZ'), { originCbu: CLI, destCbu: CBU_ALL, destHolder: 'Juan Carlos Perez' }), docsOk = { originDoc: fmtCuit(c20), destDoc: null };
+      let Y = h1({ aggDown: true }); let rr = await Y.X._dniCbuLearnFromComprobante(await Y.X._dniCbuActive(), compOk, docsOk);
+      t('autoOk: si los documentos propios del banco no se pudieron leer, el comprobante NO enseña (skip own_unknown) y queda anotado', rr && rr.op === 'none' && rr.skip === 'own_unknown' && !Y.W.users.find((x) => x.id === 'u-none').dni && Y.W.logs.some((l) => /todavía no se pudieron leer los documentos propios/.test(l)));
+      Y = h1(); rr = await Y.X._dniCbuLearnFromComprobante(await Y.X._dniCbuActive(), compOk, docsOk);
+      t('autoOk (control): con esa lectura hecha, el mismo comprobante sí enseña', !!Y.W.users.find((x) => x.id === 'u-none').dni && Y.W.users.find((x) => x.id === 'u-none').dniSource === 'comprobante');
+      Y = h1({ aggDown: true, src: mut(block, 'if (!own.autoOk) {', 'if (false) {') }); await Y.X._dniCbuLearnFromComprobante(await Y.X._dniCbuActive(), compOk, docsOk);
+      t('mutación: sin la defensa `autoOk` → se nota', !!Y.W.users.find((x) => x.id === 'u-none').dni);
+    }
     // comprobante entre terceros y con destino ilegible, por el camino del server
     for (const [nm, c] of [['entre terceros', { originCbu: CLI, destCbu: mkCbu('0110000', '3300000099999'), destHolder: 'UN TERCERO' }], ['destino ilegible', { originCbu: CLI, destCbu: null }], ['origen = nuestra cuenta especial', { originCbu: CBU_SP, destCbu: CBU_ALL }]]) {
       Z = h1(); cf = await Z.X._dniCbuActive();
@@ -846,7 +867,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     // comunidad — las notas internas no llevan el DNI; la marca `special` del botón CBU solo a quien ve el cartel
     const noteTexts = (block.match(/_emitAdminOnlyChatNote\([^;]*;/g) || []).join('\n');
     t('notas internas (las ve todo el panel, también `comunidad`): ninguna lleva el DNI, ni enmascarado', (block.match(/_emitAdminOnlyChatNote\(/g) || []).length >= 9 && !/\$\{[^}]*(masked|maskDni|Dni\b)|\$\{\s*(\w+\.)?dni\w*\s*\}/.test(noteTexts));
-    t('botón CBU: `special:true` solo para los roles que ven el cartel', /res\.json\(\(_cfu\.special && dniCbu\.canView\(req\.user\.role\)\) \? \{ success: true, message: 'CBU ESPECIAL enviado', special: true \} : \{ success: true, message: 'CBU enviado' \}\);/.test(srv));
+    t('botón CBU: `special:true` solo para los roles que ven el cartel', /res\.json\(\(_cfu\.special && dniCbu\.canView\(req\.user\.role\) && !\(await _dniCbuChatsHidden\(req\)\)\) \? \{ success: true, message: 'CBU ESPECIAL enviado', special: true \} : \{ success: true, message: 'CBU enviado' \}\);/.test(srv));
     // dependencias: un repo sin Finpro / sin varias cuentas hgcash no puede fallar en silencio
     const depSrc = mut(block, 'for (const a of _fpList()) { cbus.push(..._fpAccountCvus(a));', 'for (const a of _fpListQueNoExiste()) { cbus.push(..._fpAccountCvus(a));');
     const envBefore = process.env.NODE_ENV;
@@ -903,7 +924,21 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('registro del staff (ADAPTACIÓN): el DNI que el admin carga a mano no queda en claro en StaffAudit; lo demás sí', logged.dni === '***' && logged.DNI === '***' && logged.clear === true && logged.mode === 'special' && logged.ownDocs === '[lista]' && logged.desde === '40000000' && logged.username === 'pepe' && !JSON.stringify(logged).includes('45111222'));
     t('mutación (ADAPTACIÓN): sin `^dni$` en el filtro del registro → se nota', new Function('_AUDIT_SECRET_RX', fnSafe + '\n}\nreturn _auditSafeBody;')(eval(mut(rx, '|^dni$', '')))({ dni: '45111222' }).dni === '45111222'); // eslint-disable-line no-new-func, no-eval
     const secs = between(srv, 'const STAFF_SECTION_API = {', '\n};');
-    t('secciones ocultas (ADAPTACIÓN): la tarjeta y la recorrida son de COMANDOS (solo escritura); la ficha del chat no cuelga de ninguna sección', /commands: \[[^\]]*[\s\S]*?\['\/api\/admin\/dni-cbu\/config', 'write'\], \['\/api\/admin\/dni-cbu\/backfill', 'write'\]/.test(secs) && !/dni-cbu\/user/.test(secs) && (secs.match(/dni-cbu/g) || []).length === 2);
+    t('secciones ocultas (ADAPTACIÓN): la tarjeta y la recorrida son de COMANDOS (solo escritura); la ficha y el modo son del CHAT (toda la ruta)', /commands: \[[^\]]*[\s\S]*?\['\/api\/admin\/dni-cbu\/config', 'write'\], \['\/api\/admin\/dni-cbu\/backfill', 'write'\]/.test(secs) && /chats: \[[^\n]*\n\s*\['\/api\/admin\/dni-cbu\/user', 'all'\]\]/.test(secs) && (secs.match(/dni-cbu/g) || []).length === 3);
+    // Auditoría de la réplica: la ficha del DNI y el cambio de modo ignoraban "👁️ Qué ve cada tipo de admin" (Chats oculto ⇒ 200 con el DNI).
+    const mkSec = (src) => new Function(between(src, 'const STAFF_SECTION_API = {', '\n};') + '\n};\n' + between(src, 'function _sectionsForPath(', '\n}\n') + '\n}\nreturn _sectionsForPath;')(); // eslint-disable-line no-new-func
+    const sp = mkSec(srv);
+    t('secciones ocultas: GET de la ficha, POST del modo y POST del DNI caen en la sección Chats (con Chats oculto: 403 SECTION_HIDDEN)', ['GET /api/admin/dni-cbu/user/u1', 'POST /api/admin/dni-cbu/user/u1/mode', 'POST /api/admin/dni-cbu/user/u1/dni'].every((x) => sp(x.split(' ')[0], x.split(' ')[1]).includes('chats')));
+    t('secciones ocultas: la tarjeta sigue en Comandos solo al escribir y no cae en Chats; una ruta parecida no se confunde', JSON.stringify(sp('POST', '/api/admin/dni-cbu/config')) === '["commands"]' && sp('GET', '/api/admin/dni-cbu/config').length === 0 && JSON.stringify(sp('POST', '/api/admin/dni-cbu/backfill')) === '["commands"]' && sp('GET', '/api/admin/dni-cbu/users').length === 0);
+    t('mutación: sin la ficha en la sección Chats → se nota', mkSec(mut(srv, "    ['/api/admin/dni-cbu/user', 'all']],", '],'))('GET', '/api/admin/dni-cbu/user/u1').length === 0);
+    const mkHid = (src, hidden) => new Function('_hiddenSectionsFor', between(src, 'async function _dniCbuChatsHidden(', '\n}\n') + '\n}\nreturn _dniCbuChatsHidden;')(hidden); // eslint-disable-line no-new-func
+    const seen = []; const hidF = async (u) => { seen.push(u); return u.role === 'withdrawer' ? ['chats', 'users'] : ['users']; };
+    t('botón CBU: la marca `special` no va a quien tiene Chats oculto (se consulta con el usuario de la SESIÓN; error o sin sesión ⇒ oculto)',
+      (await mkHid(block, hidF)({ user: { userId: 'a1', username: 'pagos', role: 'withdrawer' } })) === true && (await mkHid(block, hidF)({ user: { userId: 'a2', username: 'caja', role: 'depositor' } })) === false && seen[0].id === 'a1' && seen[0].username === 'pagos' &&
+      (await mkHid(block, async () => { throw new Error('x'); })({ user: { userId: 'a', role: 'admin' } })) === true && (await mkHid(block, hidF)({})) === true &&
+      /_cfu\.special && dniCbu\.canView\(req\.user\.role\) && !\(await _dniCbuChatsHidden\(req\)\)/.test(rSend));
+    t('mutación: si el botón CBU no mira las secciones ocultas → se nota', !/_cfu\.special && dniCbu\.canView\(req\.user\.role\) && !\(await _dniCbuChatsHidden\(req\)\)/.test(mut(rSend, ' && !(await _dniCbuChatsHidden(req))', '')));
+    t('panel: el cartel se esconde sin error si la ficha contesta 403 (sección oculta)', /banner\.style\.display = 'none'; banner\.innerHTML = '';\s*\n\s*if \(!_dniCbuUi\(\) \|\| !_dniCbuCanView\(\)\) return;\s*\n\s*try \{\s*\n[^\n]*authFetch\('\/api\/admin\/dni-cbu\/user\/'[^\n]*\n\s*if \(!r\.ok\) return;/.test(read('public/adminprivado2026/admin.js')));
   }
   t('TDZ: las rutas nuevas están después de authMiddleware', srv.indexOf('// ===== #242 CBU POR DNI') > srv.indexOf('const authMiddleware = async'));
 
@@ -914,7 +949,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const aiPath = path.join(root, 'src', 'services', 'comprobanteAiService.js');
     const posts = [];
     // ADAPTACIÓN: en este repo la IA de comprobantes NO usa salida estructurada: el pedido es un solo texto (`PROMPT`) con las claves del JSON.
-    let aiMode = null; const fakeAxios = { post: async (url, b) => { posts.push(b); const txt = b.messages[0].content[1].text; if (aiMode === 'broken') return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: 'no es json: documento_origen 20-12345678-6' }] } }; return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: JSON.stringify(Object.assign({ es_comprobante: true, confianza: 0.9, numero_operacion: '123456', codigo_coelsa: null, monto: 1000, titular_origen: 'JUAN PEREZ', cbu_origen: null, titular_destino: 'NUESTRA SALA SA', cbu_destino: CBU_SP, banco: 'X', fecha: '01/12/2026' }, /documento_origen/.test(txt) ? (aiMode === 'garbage' ? { documento_origen: [fmtCuit(c20)], documento_destino: { cuit: fmtCuit(e30) } } : (aiMode === 'number' ? { documento_origen: 12345678, documento_destino: 1.5 } : { documento_origen: fmtCuit(c20), documento_destino: fmtCuit(e30) })) : {})) }] } }; } };
+    let aiMode = null, aiReply = null; const fakeAxios = { post: async (url, b) => { posts.push(b); const txt = b.messages[0].content[1].text; if (aiReply != null) return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: aiReply }] } }; if (aiMode === 'broken') return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: 'no es json: documento_origen 20-12345678-6' }] } }; return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: JSON.stringify(Object.assign({ es_comprobante: true, confianza: 0.9, numero_operacion: '123456', codigo_coelsa: null, monto: 1000, titular_origen: 'JUAN PEREZ', cbu_origen: null, titular_destino: 'NUESTRA SALA SA', cbu_destino: CBU_SP, banco: 'X', fecha: '01/12/2026' }, /documento_origen/.test(txt) ? (aiMode === 'garbage' ? { documento_origen: [fmtCuit(c20)], documento_destino: { cuit: fmtCuit(e30) } } : (aiMode === 'number' ? { documento_origen: 12345678, documento_destino: 1.5 } : { documento_origen: fmtCuit(c20), documento_destino: fmtCuit(e30) })) : {})) }] } }; } };
     const m = { exports: {} };
     new Function('module', 'exports', 'require', read('src/services/comprobanteAiService.js'))(m, m.exports, (id) => (id === 'axios' ? fakeAxios : (id.endsWith('logger') ? { info() {}, warn() {}, error() {}, debug() {} } : require(id.startsWith('.') ? path.join(path.dirname(aiPath), id) : id)))); // eslint-disable-line no-new-func
     const AI = m.exports;
@@ -932,6 +967,36 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('IA: un número entero se toma como texto; uno con decimales no', n9.ok && n9.payerDocs.originDoc === '12345678' && n9.payerDocs.destDoc === null);
     aiMode = 'broken'; const e9 = await AI.analyzeComprobante(img, { payerDoc: true }), e9b = await AI.analyzeComprobante(img);
     t('IA: si la respuesta no se pudo leer, con documentos pedidos NO se devuelve el texto crudo (podría traer un documento); sin pedirlos, como siempre', e9.ok === false && e9.rawText === null && e9b.ok === false && /no es json/.test(e9b.rawText));
+    // Auditoría de la réplica: pedir documentos nunca puede dejar en error un comprobante que sin pedirlos se leía.
+    {
+      aiMode = null;
+      const P = AI._parseFirstJsonObject, A = '{"es_comprobante":true,"confianza":0.9,"monto":1500,"numero_operacion":"8812","documento_origen":"20-12345678-6","documento_destino":null}';
+      t('IA: primer objeto balanceado — dos objetos, objeto + frase, bloque ```json, llaves y comillas escapadas dentro de un texto, basura antes', JSON.stringify(P(A + '\n{"otro":1}')) === JSON.stringify(JSON.parse(A)) && P(A + '\nListo, esos son los datos {ver}.').monto === 1500 && P('```json\n' + A + '\n```\n{"x":2}').numero_operacion === '8812' && P('{"a":"x}{\\"y","b":{"c":"}"}} y {"z":1}').b.c === '}' && P('acá va {roto} ' + A).monto === 1500 && P('nada') === null && P('[1,2]') === null && P('{sin cerrar') === null && P(null) === null);
+      const run = async (reply, o) => { aiReply = reply; const r = await AI.analyzeComprobante(img, o); aiReply = null; return r; };
+      const two = A + '\n{"es_comprobante":false,"confianza":0,"monto":9}', phrase = A + '\n\nNota: el documento del destinatario no figura {no legible}.';
+      const r2 = await run(two, { payerDoc: true }), rp = await run(phrase, { payerDoc: true }), rf = await run('```json\n' + A + '\n```', { payerDoc: true }), r2off = await run(two), rpoff = await run(phrase);
+      t('IA: con documentos pedidos, dos objetos / objeto + frase se leen igual (el PRIMERO) y el documento sale aparte, nunca en el texto guardado', r2.ok && r2.amount === 1500 && r2.operationNumber === '8812' && r2.payerDocs.originDoc === '20-12345678-6' && !/documento_|12345678/.test(r2.rawText) && rp.ok && rp.amount === 1500 && rp.payerDocs.originDoc === '20-12345678-6' && !/documento_|12345678|Nota/.test(rp.rawText) && rf.ok && rf.amount === 1500);
+      t('IA: el camino de SIEMPRE (sin documentos) no cambia: esas mismas respuestas siguen como antes (error + texto crudo)', r2off.ok === false && r2off.rawText === two && rpoff.ok === false && rpoff.rawText === phrase);
+      // Auditoría: una lista, un objeto envuelto o un objeto anidado no pueden dejar el documento en lo que se guarda (`rawText`).
+      const lst9 = await run('[' + A + ']', { payerDoc: true }), wrap9 = await run('{"comprobante":' + A + '}', { payerDoc: true }), nest9 = await run(A.slice(0, -1) + ',"extra":{"documento_origen":"20-12345678-6"}}', { payerDoc: true }), unk9 = await run(A.slice(0, -1) + ',"dni_ordenante":"12345678","nota":"doc 20-12345678-6"}', { payerDoc: true });
+      t('IA: respuesta en LISTA, objeto ENVUELTO u objeto con algo ANIDADO ⇒ no se guarda texto (rawText null), nunca el documento', [lst9, wrap9, nest9].every((x) => x.ok && x.rawText === null && !/12345678/.test(JSON.stringify(Object.assign({}, x, { payerDocs: null })))));
+      t('IA: lo guardado es lista blanca — una clave desconocida con el documento no pasa; las de siempre sí', unk9.ok && unk9.amount === 1500 && !/12345678|dni_ordenante|nota/.test(unk9.rawText) && JSON.stringify(Object.keys(JSON.parse(unk9.rawText))) === JSON.stringify(['es_comprobante', 'confianza', 'numero_operacion', 'monto']) && AI._safeRawText([1]) === null && AI._safeRawText(null) === null && AI._safeRawText({ monto: 1, titular_origen: ['x'] }) === null);
+      t('IA: el rescate prefiere el objeto que es la LECTURA (trae es_comprobante); "{roto}" antes no lo frena', P('{"documento_origen":"20-12345678-6"}\n' + A).monto === 1500 && P('{"x":1} y {"y":2}').x === 1 && P('{roto} {"es_comprobante":true}').es_comprobante === true);
+      const mkAI = (src) => { const mm = { exports: {} }; const logs = []; new Function('module', 'exports', 'require', src)(mm, mm.exports, (id) => (id === 'axios' ? fakeAxios : (id.endsWith('logger') ? { info() {}, warn() {}, error(x) { logs.push(x); }, debug() {} } : require(id.startsWith('.') ? path.join(path.dirname(aiPath), id) : id)))); mm.exports._logs = logs; return mm.exports; }; // eslint-disable-line no-new-func
+      const aiSrc = read('src/services/comprobanteAiService.js');
+      const AIm = mkAI(mut(aiSrc, 'if (!parsed && wantDocs) parsed = parseFirstJsonObject(raw);', '')); aiReply = two; const rm = await AIm.analyzeComprobante(img, { payerDoc: true }); aiReply = null;
+      t('mutación: sin leer el primer objeto → con documentos pedidos el comprobante queda en error (se nota)', rm.ok === false);
+      // PROMPT cambiado (falta un ancla): NO corta el arranque; no se piden documentos; se avisa una vez.
+      let AIx = null, threw = false; try { AIx = mkAI(mut(aiSrc, "'- fecha: fecha y hora que figura en el comprobante, tal cual (string).',\n  '',", "'- fecha: fecha del comprobante (string).',\n  '',")); } catch (_) { threw = true; }
+      const n0 = posts.length; const rx9 = AIx ? await AIx.analyzeComprobante(img, { payerDoc: true }) : null; const rx0 = AIx ? await AIx.analyzeComprobante(img) : null;
+      t('IA: si un cambio de PROMPT rompe un ancla, el módulo CARGA igual (no corta el arranque), no pide documentos (pedido de siempre, sin `payerDocs`) y lo avisa una vez', !threw && AIx && AIx._docsRequest.USER_TEXT_DOCS === null && AIx._logs.length === 1 && /PROMPT_DOCS/.test(AIx._logs[0]) && rx9.ok && !('payerDocs' in rx9) && JSON.stringify(posts[n0]) === JSON.stringify(posts[n0 + 1]) && !JSON.stringify(posts[n0]).includes('documento_') && rx0.ok);
+      let threw2 = false; try { mkAI(mut(mut(aiSrc, "'- fecha: fecha y hora que figura en el comprobante, tal cual (string).',\n  '',", "'- fecha: fecha del comprobante (string).',\n  '',"), "    return null;\n  }\n  const withFields", "    throw new Error('x');\n  }\n  const withFields")); } catch (_) { threw2 = true; }
+      t('mutación: si volviera a cortar con throw → se nota', threw2 === true);
+      { const srcOld = mut(aiSrc, 'rawOut = safeRawText(parsed);', 'const clean = Object.assign({}, parsed); delete clean.documento_origen; delete clean.documento_destino; rawOut = JSON.stringify(clean);'); const AIo = mkAI(srcOld); const leak = [];
+        for (const rp9 of ['[' + A + ']', '{"comprobante":' + A + '}', A.slice(0, -1) + ',"extra":{"documento_origen":"20-12345678-6"}}']) { aiReply = rp9; leak.push(/12345678/.test(String((await AIo.analyzeComprobante(img, { payerDoc: true })).rawText))); aiReply = null; }
+        t('mutación: con el borrado de primer nivel de antes, lista / envuelto / anidado dejan el documento en rawText → se nota', leak.every((x) => x === true)); }
+      t('IA: el pedido con documentos es UN solo pedido (los dos campos van en la lista de datos, antes del único "Respondé ÚNICAMENTE", y las claves cierran el texto)', (() => { const d = AI._docsRequest.USER_TEXT_DOCS; return (d.match(/Respondé ÚNICAMENTE/g) || []).length === 1 && d.indexOf('- documento_destino:') < d.indexOf('Respondé ÚNICAMENTE') && d.endsWith('"documento_origen": string|null, "documento_destino": string|null}') && !/además/i.test(d.slice(d.indexOf('Respondé ÚNICAMENTE'))); })());
+    }
     aiMode = null;
   }
 

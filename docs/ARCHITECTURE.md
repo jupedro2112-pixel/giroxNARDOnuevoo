@@ -1619,15 +1619,19 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **IA de comprobantes (`comprobanteAiService.js`):** acá el pedido es UN texto (`PROMPT`, sin salida estructurada). Con
   `analyzeComprobante(content, { payerDoc: true })` se manda `PROMPT_DOCS` (= `PROMPT` + los dos campos `documento_origen` /
   `documento_destino` + sus dos claves en el JSON); sin eso el pedido es byte a byte el de siempre. Los documentos vuelven en
-  `payerDocs` y se sacan de `rawText` (que va a la base); si la respuesta no se pudo leer, `rawText` es `null`.
+  `payerDocs`. Con documentos pedidos, `rawText` (que va a la base) se arma por LISTA BLANCA (`safeRawText`: las 11 claves de siempre,
+  valores escalares; lista / objeto envuelto / algo anidado ⇒ `null`), nunca con el texto crudo; y si la lectura de siempre no pudo
+  (dos objetos, objeto + frase) se toma el primer objeto balanceado que sea la lectura (`parseFirstJsonObject`). Sin documentos
+  pedidos nada de esto corre.
 - **Comprobantes — orden en `analyzeComprobanteFromMessage`:** `_dniCbuComprobanteDest` (solo configuración) → `Comprobante.create`
   (con `special_cbu` si va a la especial) → `_dniCbuAfterComprobante(...)` SIN await (notas + DNI) → matcheo del banco (salvo especial).
 - **Finpro — marca:** `_finproIngestIncoming` guarda `fromCUITSource` si el aviso trae `fromCuitSource:'coelsa'` (solo lo pone el webhook
   tras `lookupPayerCached`, con la llave prendida). Un aviso posterior que cambia `fromCUIT` pone su marca o la quita en la misma escritura.
 - **Rutas (`/api/admin/dni-cbu/*`, 404 `FEATURE_OFF` con la llave apagada):** `GET|POST config`, `POST user/:userId/dni` y `POST backfill`
-  = admin GENERAL (rol admin SIN equipo: `dniCbu.canAdmin` + `_isGeneralAdminReq`); `GET user/:userId` = admin, depositor, withdrawer,
+  = admin GENERAL (`dniCbu.canAdmin` + `_isGeneralAdminReq`; acá no hay equipos, así que hoy equivale a `role === 'admin'`); `GET user/:userId` = admin, depositor, withdrawer,
   cajero; `POST user/:userId/mode` = admin, depositor, cajero. `comunidad`, publicistas y clientes: nada. `config` y `backfill` están en
-  `STAFF_SECTION_API.commands` (solo escritura); la ficha `user/*` no cuelga de ninguna sección (la usa el chat).
+  `STAFF_SECTION_API.commands` (solo escritura); la ficha y el modo (`user/*`) están en `STAFF_SECTION_API.chats` ('all'): con Chats oculto a un rol dan 403 `SECTION_HIDDEN` y
+  `send-cbu` no le devuelve `special` (`_dniCbuChatsHidden`).
 - **Registro del staff (`StaffAudit`):** el middleware global guarda el cuerpo de cada escritura; `_AUDIT_SECRET_RX` incluye `^dni$`, así
   el DNI que carga a mano el admin general queda como `***`.
 - **Notas internas del chat:** las reciben todos los roles del panel (incluida `comunidad`) ⇒ no llevan el DNI, ni enmascarado.
@@ -1647,7 +1651,8 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - No sumar el CBU especial a `Config['cbu']`, la rotación ni las cuentas de un banco: dejaría de ser "sin carga automática".
 - `special_cbu` es un valor nuevo de `Comprobante.bankMatchStatus`: quien liste comprobantes "sin matchear" tiene que saber que existe.
 - El DNI no va en claro a logs, notas, webhooks, exports, `StaffAudit` ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).
-- Si se cambia `PROMPT` de la IA de comprobantes, `PROMPT_DOCS` se arma a partir de él y corta el arranque si no encuentra la línea
-  `- fecha:` o el cierre de las claves (a propósito: mejor que mandar un pedido roto).
+- Si se cambia `PROMPT` de la IA de comprobantes, `PROMPT_DOCS` se arma a partir de él; si no encuentra la línea
+  `- fecha:` o el cierre de las claves queda en `null`: el server arranca igual, lo avisa por log y NO se piden documentos (se pierde
+  la fuente "comprobante" hasta corregir las anclas).
 - Límite: el DNI "por el banco" es el de quien pagó (ver WORKLOG #242, límites conocidos).
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).
