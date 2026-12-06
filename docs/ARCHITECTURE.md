@@ -1621,7 +1621,8 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   `documento_destino` + sus dos claves en el JSON); sin eso el pedido es byte a byte el de siempre. Los documentos vuelven en
   `payerDocs`. Con documentos pedidos, `rawText` (que va a la base) se arma por LISTA BLANCA (`safeRawText`: las 11 claves de siempre,
   valores escalares; lista / objeto envuelto / algo anidado ⇒ `null`), nunca con el texto crudo; y si la lectura de siempre no pudo
-  (dos objetos, objeto + frase) se toma el primer objeto balanceado que sea la lectura (`parseFirstJsonObject`). Sin documentos
+  (dos objetos, objeto + frase) se toma el primer objeto balanceado que trae la clave principal `es_comprobante` (`parseFirstJsonObject`; sin esa clave no se
+  rescata nada). Sin documentos
   pedidos nada de esto corre.
 - **Comprobantes — orden en `analyzeComprobanteFromMessage`:** `_dniCbuComprobanteDest` (solo configuración) → `Comprobante.create`
   (con `special_cbu` si va a la especial) → `_dniCbuAfterComprobante(...)` SIN await (notas + DNI) → matcheo del banco (salvo especial).
@@ -1638,7 +1639,19 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Panel:** tarjeta `dniCbuHeader` / `dniCbuForm` en COMANDOS (después de "👤 Registro de clientes"), cartel `#chatDniCbuBanner` en el
   chat, distintivo `cbuSpecial` en Usuarios; `loadDniCbuCard()` se llama desde `loadFeaturesCard`.
 
+- **Sin la lista automática no se aprende (#242c / #242d):** `_dniCbuOwn` devuelve `autoOk` (= `_dniCbuOwnAuto` pudo leer el banco
+  al menos una vez en esta instancia; lista vacía también vale) y `autoFailSince`. Con `autoOk:false` ni
+  `_dniCbuLearnFromComprobante` ni `_dniCbuLearnFromMovement` aprenden (`skip:'own_unknown'`), la recorrida contesta 503
+  `OWN_UNKNOWN` antes de buscar la tanda y sin avanzar, y la tarjeta lo avisa. Un fallo se reintenta al minuto y conserva lo leído
+  antes; `failSince` guarda el primer fallo de la racha y pasada 1 hora (`DNI_CBU_OWN_STALE_MS`) la tarjeta avisa que se sigue
+  usando la última lista (`autoOk` no cambia). La lectura en curso es UNA por instancia (`_dniCbuOwnAutoBusy`; depende de que
+  `_dniCbuOwnAutoRead` no pueda rechazar, de `maxTimeMS` 8000 en las agregaciones y de `socketTimeoutMS` 45000 de la conexión).
+  **Recuperación:** lo salteado del BANCO vuelve con la recorrida (camina `BankMovement`); lo salteado de un COMPROBANTE no lo
+  recupera nadie (ese cliente sigue con el CBU de todos; DNI a mano si hace falta).
+  **Límite conocido:** `autoOk` / `failSince` y sus avisos son de la instancia que atiende la tarjeta, no de todas.
+
 **Trampas:**
+- Toda fuente NUEVA de DNI automático mira `own.autoOk` antes de aprender (y devuelve `skip:'own_unknown'`); no dar por leída una lectura fallida.
 - Todo lugar NUEVO que muestre o valide el CBU frente al cliente pasa por `_cbuForUser`; no leer `Config['cbu']` directo.
 - No guardar nunca un CUIT/CUIL en `User.dni`, ni sacar el DNI de texto libre: siempre `dniFromIdDoc` sobre un campo de ORIGEN.
 - No ampliar `LINK_SOURCES` / `LINK_STATES` (vínculos a mano) ni aflojar "destino nuestro leído" del comprobante sin que el owner lo

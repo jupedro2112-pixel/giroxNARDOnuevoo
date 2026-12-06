@@ -8,7 +8,7 @@
 
 ## Sesión 2026-12-06
 
-### 242. 🪪 CBU por DNI — a los clientes de un rango de DNI se les muestra un CBU ESPECIAL — réplica del #242 / #242b / #242c de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — admin-sw v76 (PWA sin cambios, sigue v124)
+### 242. 🪪 CBU por DNI — a los clientes de un rango de DNI se les muestra un CBU ESPECIAL — réplica del #242 / #242b / #242c / #242d de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — admin-sw v77 (PWA sin cambios, sigue v124)
 
 **Estado: en la rama `dni-cbu` (réplica hecha por un subagente y auditada aparte; ver "Correcciones de la auditoría" abajo). No toca
 `giroxService.js`, sorteos ni ningún motor de plata. Desplegar no cambia nada: la llave nace apagada.**
@@ -74,7 +74,8 @@ punta a punta (solo regla + parser, como en la fuente); (9) el panel no se prob�
 - **`PROMPT_DOCS` ya no corta el arranque:** si un cambio de `PROMPT` saca un ancla queda `null`, se avisa una vez por log y no se
   piden documentos (se pierde solo la fuente "comprobante"; el pedido es el de siempre).
 - **Pedir documentos no puede dejar en error un comprobante:** con documentos pedidos, si la lectura de siempre no pudo (dos objetos,
-  objeto + frase), se toma el primer objeto JSON balanceado que sea la lectura (`parseFirstJsonObject`). El camino apagado no cambia.
+  objeto + frase), se toma el primer objeto JSON balanceado que trae la clave principal `es_comprobante` (`parseFirstJsonObject`; la
+  clave es OBLIGATORIA: si ningún objeto la trae no se rescata nada). El camino apagado no cambia.
 - **`rawText` por lista blanca:** con documentos pedidos, lo que se guarda se arma solo con las 11 claves de siempre y valores
   escalares; si la IA contestó una lista, envolvió el objeto o anidó algo ⇒ `null` (antes el borrado miraba solo el primer nivel y el
   documento podía quedar en `Comprobante.rawText`).
@@ -82,8 +83,30 @@ punta a punta (solo regla + parser, como en la fuente); (9) el panel no se prob�
 - **Informado, sin tocar (es de `main`):** un aviso de hgcash con `fromCUIT` que no es texto (objeto) contesta 500 por el cast del
   esquema `BankMovement`; pasa igual en `main` (medido en los dos).
 
+**#242d (parche del origen, `ffd2128` de AUTOREEMBOLSOSjygactivo) — la misma defensa `own_unknown` en la fuente BANCO:**
+- **Qué y por qué:** sin haber podido leer del banco qué documentos son NUESTROS (`own.autoOk === false`), tampoco la fuente banco
+  aprende (`_dniCbuLearnFromMovement` → `{ op:'none', skip:'own_unknown' }`); antes solo frenaba el comprobante. Criterio del dueño:
+  ante la duda no se guarda ningún DNI. El enganche de la carga sigue SIN `await`.
+- **Recorrida:** en ese estado contesta 503 `OWN_UNKNOWN` ANTES de buscar la tanda y sin avanzar el cursor (no se saltea ninguna
+  transferencia). El panel muestra solo el motivo ("La recorrida se cortó: …"), ya no un "Listo: 0 transferencias" encima.
+- **Tarjeta:** aviso "NO se toma ningún DNI solo…" mientras no haya lista leída; y si la lista se leyó pero hace más de 1 h que no se
+  puede releer (`DNI_CBU_OWN_STALE_MS`, `failSince` = primer fallo de la racha), aviso "Hace N h que no se pueden releer…" (se sigue
+  usando la última lista; `autoOk` no cambia).
+- **Una sola lectura en curso por instancia** (`_dniCbuOwnAutoBusy` + `_dniCbuOwnAutoRead`): antes cada pedido lanzaba sus 2 consultas.
+- **Qué se recupera y qué no:** lo salteado del BANCO vuelve tocando "🔎 Tomar DNI de transferencias anteriores" (camina
+  `BankMovement`; acá la recorrida usa `_dniCbuLinkOf`). Lo salteado de un COMPROBANTE no lo recupera nadie: ese cliente sigue con el
+  CBU de todos (lado seguro) o se le carga el DNI a mano.
+- **Límite conocido:** `autoOk`, `failSince` y los dos avisos son de LA INSTANCIA que atiende la tarjeta; con varias instancias la
+  tarjeta puede no mostrar el problema de otra. `autoOk` arranca en `false` tras cada deploy: la primera carga automática hace la
+  lectura ahí mismo (sin demorar la carga).
+- **Condiciones del destino verificadas:** todo lo que puede fallar en `_dniCbuOwnAutoRead` está dentro del `try` (no puede rechazar);
+  las dos agregaciones llevan `.option({ maxTimeMS: 8000 })`; la conexión que usa `server.js` (`config/database.js`) tiene
+  `socketTimeoutMS: 45000`.
+- **Adaptación:** el enganche de `hgcashAutoCarga` acá no tiene `if (!assign)` (el test lo busca con la forma de este repo);
+  admin-sw v76 → v77 (el literal solo estaba en `test-dni-cbu.js`).
+
 **Verificación (2026-12-06):** `node --check` de todo lo tocado; `node scripts/check-tdz.js` OK; `function` duplicadas vacío en
-`server.js` y `admin.js`; `node scripts/test-dni-cbu.js` 340 OK (port del test de la fuente con control de mutación + las
+`server.js` y `admin.js`; `node scripts/test-dni-cbu.js` 386 OK (port del test de la fuente con control de mutación + las
 adaptaciones marcadas «ADAPTACIÓN»); los 14 `scripts/test-*.js` exit 0. E2E local con el `server.js` real (mongod en memoria, 1girox
 falsa, IA falsa, todo en 127.0.0.1): llave apagada = 17 salidas idénticas a `main` (CBU por las 4 vías, carga automática, comprobante,
 pedido a la IA byte a byte, claves de `User` / `BankMovement` / `Comprobante`); prendida 24/24 (sin DNI → normal; carga automática con
@@ -91,7 +114,7 @@ CUIT en rango → especial; 95M → normal; documento nuestro → nada; modo man
 comprobante hacia nosotros sí; comprobante al CBU especial fuera del matcheo; recorrida; la IA contesta dos objetos → carga sola igual; Chats oculto → ficha / modo 403 y sin `special`; apagar de nuevo).
 
 **Archivos:** `server.js`, `src/services/dniCbu.js` (nuevo), `src/services/featureFlags.js`, `src/services/comprobanteAiService.js`,
-`src/models/{User,BankMovement,Comprobante}.js`, `public/adminprivado2026/{admin.js,index.html}`, `public/admin-sw.js` (v76),
+`src/models/{User,BankMovement,Comprobante}.js`, `public/adminprivado2026/{admin.js,index.html}`, `public/admin-sw.js` (v77),
 `scripts/test-dni-cbu.js` y `scripts/_mini-mongo.js` (nuevos), `CLAUDE.md`, `docs/ARCHITECTURE.md` §12.
 
 ## Sesión 2026-12-04

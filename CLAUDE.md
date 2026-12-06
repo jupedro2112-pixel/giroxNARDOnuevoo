@@ -154,6 +154,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   `fromCUITSource`. ⚠️ En este repo el movimiento NO guarda `chargeSource`: `_dniCbuLinkOf` toma por carga automática un movimiento
   `auto_charged` con comprobante vinculado (hoy solo lo escribe `hgcashAutoCarga`); **si se agrega una asignación a mano que deje
   `auto_charged`, tiene que escribir `chargeSource` ≠ `'auto'` en el movimiento.** Aprender el DNI va SIN `await` en los flujos de carga.
+  Sin la lista automática de documentos NUESTROS (`own.autoOk === false`) ninguna fuente automática aprende (`own_unknown`, #242c/d).
   Los campos `dni*` / `cbuMode*` son `select:false`: no mandarlos a la app, a publicistas ni a un log en claro (`maskDni`; en el registro
   del staff lo tapa `^dni$` de `_AUDIT_SECRET_RX`); las notas internas del chat no llevan el DNI (las ve `comunidad`). Roles por lista de
   permitidos: config / DNI a mano / recorrida = admin (`canAdmin` + `_isGeneralAdminReq`, que acá equivale a `role==='admin'`: no hay

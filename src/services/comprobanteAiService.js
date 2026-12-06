@@ -132,11 +132,12 @@ function parseJsonLoose(text) {
 
 // #242: SOLO con documentos pedidos y cuando la lectura de siempre (`parseJsonLoose`) no pudo (la IA contestó dos objetos, o un
 // objeto y una frase): el PRIMER objeto JSON balanceado del texto (respeta strings y escapes). Pedir documentos nunca puede
-// dejar en error un comprobante que sin pedirlos se leía. Si hay varios objetos sueltos, vale el primero que sea la LECTURA
-// (trae `es_comprobante`); los documentos salen solo de ESE objeto (ante la duda, sin DNI). El camino de siempre no pasa por acá.
+// dejar en error un comprobante que sin pedirlos se leía. Se EXIGE la clave principal de la lectura (`es_comprobante`): vale el
+// primer objeto que la trae y los documentos salen solo de ESE objeto; si ninguno la trae no se rescata nada (null ⇒ "sin JSON
+// válido", igual que con el pedido de siempre). El camino de siempre no pasa por acá.
 function parseFirstJsonObject(text) {
   if (!text || typeof text !== 'string') return null;
-  let first = null, start = -1, depth = 0, inStr = false, esc = false;
+  let start = -1, depth = 0, inStr = false, esc = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (start === -1) { if (ch === '{') { start = i; depth = 1; inStr = false; esc = false; } continue; }
@@ -148,12 +149,11 @@ function parseFirstJsonObject(text) {
       try { o = JSON.parse(text.slice(start, i + 1)); } catch (_) { o = null; }
       const back = start; start = -1;
       if (o && typeof o === 'object' && !Array.isArray(o)) {
-        if (Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o;
-        if (!first) first = o;
+        if (Object.prototype.hasOwnProperty.call(o, 'es_comprobante')) return o; // la clave principal es obligatoria
       } else if (!o) { i = back; } // no era JSON (ej. "{roto}"): se sigue buscando desde la llave siguiente
     }
   }
-  return first;
+  return null;
 }
 
 // #242: lo que se GUARDA como `rawText` cuando se pidieron documentos. Lista blanca: solo las claves de siempre y solo valores
