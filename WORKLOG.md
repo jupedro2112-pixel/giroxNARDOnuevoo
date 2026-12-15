@@ -8,6 +8,26 @@
 
 ## Sesión 2026-12-15
 
+### 244. 🔌 Llaves de banco con ruta propia atada a 🏛️ Bancos — Configuración — admin-sw v79
+
+**Problema que dejó abierto el #243:** el bloque 🔌 leía y guardaba por `/api/admin/features`, que en "👁️ Qué ve cada tipo de admin"
+(#233, `STAFF_SECTION_API`) es de `commands`. Un admin general con COMANDOS oculto y Bancos visible recibía 403 al guardar la llave.
+- **Ruta nueva `GET/POST /api/admin/bank-features`** (justo después de `/api/admin/features`, misma auth: `authMiddleware, adminMiddleware`;
+  guardar solo `role === 'admin'`). El GET devuelve SOLO las llaves de `featureFlags.BANK_KEYS` (+ `labels`, `defaults`, `bankKeys`,
+  `canEdit`). El POST arma el patch SOLO con llaves de `BANK_KEYS` con valor booleano (lo demás se descarta: esta ruta nunca prende ni
+  apaga otra función), llama a `featureFlags.set` y al mismo hook `_onFeaturesChanged`; responde `{ success, features (todas, después), changed }`.
+- **Secciones ocultas:** `['/api/admin/bank-features', 'write']` en `banksConfig` (como las demás de esa sección: el GET no se corta). El
+  prefijo se compara por path exacto o `prefijo + '/'`, así que `/api/admin/features` y `/api/admin/bank-features` no se confunden.
+  `/api/admin/features` queda igual, en `commands`, para COMANDOS → 🧩 Funciones.
+- **Panel:** `loadBankFeatures` / `saveBankFeatures` usan la ruta nueva. Como el GET trae solo las llaves de banco, `loadBankFeatures`
+  las SUMA al menú (`applyFeatureNav(Object.assign({}, _featuresCache || {}, f))`) en vez de pisar el resto. El menú (`loadFeatureNav`)
+  sigue leyendo el GET de `/api/admin/features`, que no se corta con COMANDOS oculto (la entrada es solo de escritura).
+- Revisado: las demás rutas de la tarjeta 🪪 están bien ubicadas — `dni-cbu/config` y `/backfill` en `banksConfig` (escritura; el GET de la
+  config no se corta), la ficha / modo / DNI de un cliente (`dni-cbu/user/...`) en `chats` (se usan desde el chat).
+- Tests: `test-dni-cbu.js` 398 OK (9 nuevos del #244: mapeo a `banksConfig` + mutación, rutas y auth, el POST ejecutado con un
+  `featureFlags` falso filtra a `BANK_KEYS` + mutación, el GET devuelve solo esas llaves, el panel usa la ruta nueva). `check-tdz` OK; sin
+  funciones duplicadas. Falla previa sin relación: `test-sorteos-server.js`.
+
 ### 243. 🔌 CBU por DNI se prende en 🏛️ Bancos — Configuración (no en COMANDOS) — réplica #245 de AUTOREEMBOLSOSjygactivo — admin-sw v78
 
 **Pedido del owner (2026-12-15):** "que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION y no desde COMANDOS".
@@ -20,8 +40,8 @@
   con el valor viejo). El mensaje "CBU por DNI está apagado" apunta a Bancos.
 - **Adaptaciones vs. la fuente:** sin PEPEPAY (este repo no lo tiene). Este repo oculta secciones por rol (#233, `STAFF_SECTION_API`):
   las rutas de la tarjeta (`/api/admin/dni-cbu/config` y `/backfill`, escritura) pasaron de `commands` a `banksConfig`. `/api/admin/features`
-  sigue en `commands` (la comparten las dos secciones): un admin general con COMANDOS oculto no puede guardar la llave desde 🔌 (403); el
-  dueño de Seguridad ve todo siempre.
+  sigue en `commands`. ~~Limitación conocida: un admin general con COMANDOS oculto no podía guardar la llave desde 🔌 (403).~~ **Resuelta en
+  el #244** (ruta propia `/api/admin/bank-features` atada a `banksConfig`).
 - Tests: `test-dni-cbu.js` 389 OK (3 nuevos del #245 + los de secciones/enganches adaptados). Falla previa sin relación:
   `test-sorteos-server.js` (también falla en el HEAD anterior).
 

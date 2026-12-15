@@ -1127,7 +1127,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   t('panel: bloque delimitado; con la llave apagada el cartel no pide nada', admBlock.length > 3000 && /if \(!_dniCbuUi\(\) \|\| !_dniCbuCanView\(\)\) return;/.test(admBlock) && /if \(!form \|\| !_dniCbuUi\(\) \|\| !\(currentAdmin && currentAdmin\.role === 'admin'\)\) \{ hide\(\); return; \}/.test(admBlock));
   t('panel: nada del cliente dentro de un onclick (botones por data-*) y todo dato pintado con escapeHtml', !/onclick=/.test(admBlock) && /data-dc-user="\$\{uid\}"/.test(admBlock) && /const uid = escapeHtml\(c\.userId\)/.test(admBlock) && !/\$\{c\.(dni|modeBy|username)\}/.test(admBlock) && !/\$\{a\.(username|dniMasked)\}/.test(admBlock));
   t('panel: el cartel dice CBU ESPECIAL y por qué; la tarjeta y el cartel nacen ocultos', /🏦 CBU ESPECIAL/.test(admBlock) && /asignado A MANO/.test(admBlock) && /su DNI entra en el rango/.test(admBlock) && /id="dniCbuForm" style="display:none;"/.test(html) && /id="dniCbuHeader"/.test(html) && /id="chatDniCbuBanner" style="display:none;"/.test(html));
-  t('panel: enganches (cartel al abrir el chat, se limpia al cambiar, distintivo en Usuarios, tarjeta con la llave)', /renderDniCbuBanner\(userId\);/.test(adm) && /getElementById\('chatDniCbuBanner'\); if \(_db\)/.test(adm) && /\$\{vipBadge\}\$\{dniCbuBadgeHtml\(user\)\}\$\{tagsHtml\}/.test(adm) && /applyFeatureNav\(f\);[\s\S]{0,900}?try \{ loadDniCbuCard\(\); \} catch/.test(between(adm, 'async function loadBankFeatures(', '\n}\n')));
+  t('panel: enganches (cartel al abrir el chat, se limpia al cambiar, distintivo en Usuarios, tarjeta con la llave)', /renderDniCbuBanner\(userId\);/.test(adm) && /getElementById\('chatDniCbuBanner'\); if \(_db\)/.test(adm) && /\$\{vipBadge\}\$\{dniCbuBadgeHtml\(user\)\}\$\{tagsHtml\}/.test(adm) && /applyFeatureNav\(Object\.assign\(\{\}, _featuresCache \|\| \{\}, f\)\);[\s\S]{0,900}?try \{ loadDniCbuCard\(\); \} catch/.test(between(adm, 'async function loadBankFeatures(', '\n}\n')));
   t('panel: funciones del HTML exportadas a window', ['saveDniCbuCard', 'dniCbuBackfill'].every((f) => new RegExp('onclick="' + f + '\\(\\)"').test(html) && new RegExp('window\\.' + f + ' = ' + f).test(adm)));
   {
     // el bloque del panel EJECUTADO con un DOM mínimo
@@ -1168,7 +1168,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v78', /CACHE_VERSION = 'v78'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v79', /CACHE_VERSION = 'v79'/.test(read('public/admin-sw.js')));
   t('PWA: no se tocó (sigue en v124 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v124'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
   // ===== #245 — la tarjeta y la llave viven en 🏛️ Bancos — Configuración (no en COMANDOS; réplica de AUTOREEMBOLSOSjygactivo)
   {
@@ -1177,6 +1177,39 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('#245: COMANDOS ya no lista las llaves de banco y Bancos guarda SOLO esas', /\.filter\(\(k\) => !bankKeys\.includes\(k\)\)/.test(adm) && /const _BANK_FEATURE_KEYS = \['dniCbu'\];/.test(adm) && /if \(_BANK_FEATURE_KEYS\.includes\(k\) && !!c\.checked !== \(_bankFeaturesShown\[k\] === true\)\) features\[k\]/.test(adm) && /_renderBankFeatures\(after, /.test(adm) && !/saveBankFeatures[\s\S]{0,2500}?\n\s+loadBankFeatures\(\);/.test(between(adm, 'async function saveBankFeatures(', '\n}\n')) && /loadBankFeatures\(\); \/\/ #245/.test(adm) && /window\.saveBankFeatures = saveBankFeatures/.test(adm) && /onclick="saveBankFeatures\(\)"/.test(html) && !/loadDniCbuCard\(\)/.test(between(adm, 'async function loadFeaturesCard(', '\n}\n')));
     const ffSrc = read('src/services/featureFlags.js');
     t('#245: el server dice cuáles son las llaves de banco', /const BANK_KEYS = Object\.freeze\(\['dniCbu'\]\);/.test(ffSrc) && /module\.exports = \{ BANK_KEYS,/.test(ffSrc) && /bankKeys: featureFlags\.BANK_KEYS/.test(srv) && !/dniCbu: 'CBU por DNI \(tarjeta 🪪 en COMANDOS/.test(ffSrc));
+  }
+  // ===== #244 — las llaves de banco tienen ruta propia atada a Bancos — Configuración (con COMANDOS oculto no da 403)
+  {
+    const mkSec2 = (src) => new Function(between(src, 'const STAFF_SECTION_API = {', '\n};') + '\n};\n' + between(src, 'function _sectionsForPath(', '\n}\n') + '\n}\nreturn _sectionsForPath;')(); // eslint-disable-line no-new-func
+    const sp2 = mkSec2(srv);
+    t('#244: POST /api/admin/bank-features cae en banksConfig (no en commands); el GET no se corta; /features sigue en commands', JSON.stringify(sp2('POST', '/api/admin/bank-features')) === '["banksConfig"]' && sp2('GET', '/api/admin/bank-features').length === 0 && JSON.stringify(sp2('POST', '/api/admin/features')) === '["commands"]' && sp2('GET', '/api/admin/features').length === 0);
+    t('#244 mutación: sin la entrada en banksConfig → se nota', mkSec2(mut(srv, ", ['/api/admin/bank-features', 'write']]", ']'))('POST', '/api/admin/bank-features').length === 0);
+    const bfBlock = between(srv, '// #244: las llaves de BANCO', '// #222 (réplica de #748/#975 de PICA ROJA): MODO DE REGISTRO');
+    t('#244: rutas GET y POST /api/admin/bank-features con la auth de /features y SOLO admin general al guardar', /app\.get\('\/api\/admin\/bank-features', authMiddleware, adminMiddleware,/.test(bfBlock) && /app\.post\('\/api\/admin\/bank-features', authMiddleware, adminMiddleware,[\s\S]*?if \(req\.user\.role !== 'admin'\) return res\.status\(403\)/.test(bfBlock) && srv.indexOf("app.post('/api/admin/bank-features'") > srv.indexOf("app.post('/api/admin/features'"));
+    // harness: el POST ejecutado con featureFlags falso
+    const mkRoutes = (block) => {
+      const routes = {}; const calls = []; const hooks = [];
+      const app = { get: (p, ...h) => { routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { routes['POST ' + p] = h[h.length - 1]; } };
+      const state = { dniCbu: false, sorteos: false, legacyNotifs: true };
+      const featureFlags = { BANK_KEYS: Object.freeze(['dniCbu']), DEFAULTS: { dniCbu: false, sorteos: false, legacyNotifs: true }, LABELS: { dniCbu: 'L-dni', sorteos: 'L-srt', legacyNotifs: 'L-leg' },
+        getAll: async () => ({ ...state }),
+        set: async (patch) => { calls.push(patch); const before = { ...state }; const changed = []; for (const k of Object.keys(state)) if (typeof patch[k] === 'boolean' && patch[k] !== state[k]) { state[k] = patch[k]; changed.push(k); } return { before, after: { ...state }, changed }; } };
+      new Function('app', 'authMiddleware', 'adminMiddleware', 'featureFlags', 'logger', '_onFeaturesChanged', block)(app, null, null, featureFlags, { info() {}, warn() {} }, async (info) => { hooks.push(info.changed); }); // eslint-disable-line no-new-func
+      const call = async (k, user, body) => { let code = 200, out; const res = { status(c) { code = c; return this; }, json(o) { out = o; return this; } }; await routes[k]({ user, body }, res); return { code, body: out }; };
+      return { call, calls, hooks, state };
+    };
+    const H = mkRoutes(bfBlock);
+    let rr = await H.call('POST /api/admin/bank-features', { role: 'admin', username: 'a' }, { features: { dniCbu: true, sorteos: true, legacyNotifs: false, x: true } });
+    t('#244: el POST solo toca llaves de banco (lo demás se descarta) y corre el hook', rr.code === 200 && H.calls.length === 1 && JSON.stringify(H.calls[0]) === '{"dniCbu":true}' && H.state.sorteos === false && H.state.legacyNotifs === true && JSON.stringify(rr.body.changed) === '["dniCbu"]' && rr.body.features.dniCbu === true && rr.body.features.legacyNotifs === true && H.hooks.length === 1);
+    rr = await H.call('POST /api/admin/bank-features', { role: 'admin', username: 'a' }, { sorteos: true });
+    t('#244: un POST con solo llaves ajenas no cambia nada ni dispara el hook', rr.code === 200 && JSON.stringify(H.calls[1]) === '{}' && H.state.sorteos === false && rr.body.changed.length === 0 && H.hooks.length === 1);
+    rr = await H.call('POST /api/admin/bank-features', { role: 'depositor', username: 'd' }, { dniCbu: false });
+    t('#244: solo el admin general guarda', rr.code === 403 && H.state.dniCbu === true && H.calls.length === 2);
+    rr = await H.call('GET /api/admin/bank-features', { role: 'admin' });
+    t('#244: el GET devuelve SOLO las llaves de banco (+ textos, valores de fábrica, canEdit)', rr.code === 200 && JSON.stringify(Object.keys(rr.body.features)) === '["dniCbu"]' && JSON.stringify(Object.keys(rr.body.labels)) === '["dniCbu"]' && JSON.stringify(Object.keys(rr.body.defaults)) === '["dniCbu"]' && rr.body.bankKeys.join() === 'dniCbu' && rr.body.canEdit === true && (await H.call('GET /api/admin/bank-features', { role: 'depositor' })).body.canEdit === false);
+    t('#244 mutación: sin el filtro por BANK_KEYS → se nota', await (async () => { const M = mkRoutes(mut(bfBlock, "for (const k of featureFlags.BANK_KEYS) if (raw && typeof raw[k] === 'boolean') patch[k] = raw[k];", 'Object.assign(patch, raw);')); await M.call('POST /api/admin/bank-features', { role: 'admin', username: 'a' }, { sorteos: true }); return M.state.sorteos === true; })());
+    const lb = between(adm, 'async function loadBankFeatures(', '\n}\n'), sb = between(adm, 'async function saveBankFeatures(', '\n}\n');
+    t('#244: el panel lee y guarda las llaves de banco por la ruta nueva (no por /features) y no pisa el resto del menú', /authFetch\('\/api\/admin\/bank-features'\)/.test(lb) && /authFetch\('\/api\/admin\/bank-features', \{ method: 'POST'/.test(sb) && !/\/api\/admin\/features/.test(lb + sb) && /applyFeatureNav\(Object\.assign\(\{\}, _featuresCache \|\| \{\}, f\)\)/.test(lb) && /authFetch\('\/api\/admin\/features'\)/.test(between(adm, 'async function loadFeatureNav(', '\n}\n')));
   }
 
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };

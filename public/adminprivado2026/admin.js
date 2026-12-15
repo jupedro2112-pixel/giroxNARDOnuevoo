@@ -6154,11 +6154,12 @@ async function loadBankFeatures() {
     const form = document.getElementById('bankFeaturesForm'), header = document.getElementById('bankFeaturesHeader');
     const hide = () => { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; };
     try {
-        const r = await authFetch('/api/admin/features');
+        // #244: ruta propia atada a Bancos — Configuración (la de COMANDOS da 403 si COMANDOS está oculto para esta cuenta).
+        const r = await authFetch('/api/admin/bank-features');
         if (!r.ok) { hide(); return; }
         const j = await r.json(); const f = j.features || {};
         _bankFeaturesLabels = j.labels || {};
-        applyFeatureNav(f);
+        applyFeatureNav(Object.assign({}, _featuresCache || {}, f)); // trae SOLO las llaves de banco: se suman al resto, no lo pisan
         _bankFeaturesKeys = (Array.isArray(j.bankKeys) ? j.bankKeys : _BANK_FEATURE_KEYS).filter((k) => Object.prototype.hasOwnProperty.call(j.defaults || f, k));
         if (!j.canEdit || !_bankFeaturesKeys.length) hide();
         else { if (form) form.style.display = ''; if (header) header.style.display = ''; _renderBankFeatures(f, _bankFeaturesLabels, _bankFeaturesKeys); }
@@ -6175,7 +6176,7 @@ async function saveBankFeatures() {
     if (!Object.keys(features).length) { showToast('Sin cambios', 'success'); return; }
     const btn = document.getElementById('bankFeaturesSaveBtn'); if (btn) btn.disabled = true;
     try {
-        const r = await authFetch('/api/admin/features', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ features }) });
+        const r = await authFetch('/api/admin/bank-features', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ features }) });
         const j = await r.json().catch(() => ({})); if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
         const after = j.features || {}; const changed = Array.isArray(j.changed) ? j.changed : [];
         showToast(changed.length ? ('Guardado: ' + changed.map((k) => (k === 'dniCbu' ? 'CBU por DNI' : k) + ' ' + (after[k] ? 'prendido' : 'apagado')).join(', ')) : 'Sin cambios', 'success');

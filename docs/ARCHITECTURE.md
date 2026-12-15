@@ -1640,10 +1640,13 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   en COMANDOS), cartel `#chatDniCbuBanner` en el chat, distintivo `cbuSpecial` en Usuarios; `loadDniCbuCard()` se llama desde
   `loadBankFeatures` (que corre en `loadBanksConfigSection`) y al cambiar la llave en `saveBankFeatures`.
 - **Dónde se prende (#243, owner: "todo lo de BANCO / CBU se activa desde Bancos — Configuración"):** la llave `dniCbu` está en el bloque
-  "🔌 Funciones de banco" de 🏛️ Bancos — Configuración, NO en COMANDOS. Misma llave `Config['features']` y misma ruta `/api/admin/features`
-  (manda solo las llaves de `featureFlags.BANK_KEYS` que cambiaron; el server mezcla). COMANDOS → 🧩 Funciones las filtra con `bankKeys`.
-  Secciones ocultas: `dni-cbu/config` y `dni-cbu/backfill` son de `banksConfig`; `/api/admin/features` sigue en `commands`. Una llave
-  NUEVA de banco se suma a `BANK_KEYS`.
+  "🔌 Funciones de banco" de 🏛️ Bancos — Configuración, NO en COMANDOS. Misma llave `Config['features']`, pero RUTA PROPIA (#244):
+  `GET/POST /api/admin/bank-features` (el GET devuelve solo las llaves de `featureFlags.BANK_KEYS`; el POST acepta SOLO esas y descarta el
+  resto, corre `_onFeaturesChanged` y devuelve todas las llaves después). El panel manda solo las que cambiaron y suma las del GET al menú
+  sin pisar las demás. COMANDOS → 🧩 Funciones sigue con `/api/admin/features` y filtra las de banco con `bankKeys`.
+  Secciones ocultas: `dni-cbu/config`, `dni-cbu/backfill` y `bank-features` son de `banksConfig` (escritura); `/api/admin/features` sigue
+  en `commands`. Así un admin general con COMANDOS oculto y Bancos visible prende la llave sin 403 (era la limitación del #243, resuelta).
+  Una llave NUEVA de banco se suma a `BANK_KEYS` (y entra sola en la ruta nueva).
 
 - **Sin la lista automática no se aprende (#242c / #242d):** `_dniCbuOwn` devuelve `autoOk` (= `_dniCbuOwnAuto` pudo leer el banco
   al menos una vez en esta instancia; lista vacía también vale) y `autoFailSince`. Con `autoOk:false` ni

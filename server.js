@@ -1012,7 +1012,7 @@ const STAFF_SECTION_API = {
     ['/api/admin/community-code', 'write'], ['/api/admin/community', 'write'], ['/api/admin/owners', 'write']],
   banksConfig: [['/api/admin/hgcash', 'write'], ['/api/admin/cbu', 'write'], ['/api/admin/finpro', 'write'], ['/api/admin/banks', 'write'],
     ['/api/admin/bank-provider', 'write'], ['/api/admin/bank-rotation', 'write'], ['/api/admin/payout-sources', 'write'],
-    ['/api/admin/dni-cbu/config', 'write'], ['/api/admin/dni-cbu/backfill', 'write']], // #236: /api/admin/bank-in-use NO va acá (lo usan todos los roles menos comunidad, ver _bankCanSwitch) · #235 Finpro, bancos automáticos, rotación y cuenta en uso
+    ['/api/admin/dni-cbu/config', 'write'], ['/api/admin/dni-cbu/backfill', 'write'], ['/api/admin/bank-features', 'write']], // #244 🔌 llaves de banco con ruta propia · #236: /api/admin/bank-in-use NO va acá (lo usan todos los roles menos comunidad, ver _bankCanSwitch) · #235 Finpro, bancos automáticos, rotación y cuenta en uso
   datos: [['/api/admin/datos', 'all']],
   datos2: [['/api/admin/datos2', 'all']],
   datosIa: [['/api/admin/datos-ia', 'all'], ['/api/admin/datos-ia-pin', 'all']],
@@ -4844,6 +4844,33 @@ app.post('/api/admin/features', authMiddleware, adminMiddleware, async (req, res
     const info = await featureFlags.set(patch, req.user.username);
     if (info.changed.length) {
       logger.info(`[features] ${req.user.username}: ${info.changed.map(k => k + '=' + (info.after[k] ? 'ON' : 'OFF')).join(', ')}`);
+      await _onFeaturesChanged(info, req.user.username);
+    }
+    res.json({ success: true, features: info.after, changed: info.changed });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// #244: las llaves de BANCO (`featureFlags.BANK_KEYS`) tienen ruta propia, atada a 🏛️ Bancos — Configuración en
+// STAFF_SECTION_API (`banksConfig`): un admin general con COMANDOS oculto y Bancos visible las sigue leyendo / guardando.
+// El GET devuelve SOLO esas llaves; el POST acepta SOLO esas (lo demás se descarta: esta ruta nunca toca otra llave).
+function _bankFeaturesPick(obj) {
+  const out = {};
+  for (const k of featureFlags.BANK_KEYS) if (obj && Object.prototype.hasOwnProperty.call(obj, k)) out[k] = obj[k];
+  return out;
+}
+app.get('/api/admin/bank-features', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    res.json({ success: true, features: _bankFeaturesPick(await featureFlags.getAll()), defaults: _bankFeaturesPick(featureFlags.DEFAULTS), labels: _bankFeaturesPick(featureFlags.LABELS), bankKeys: featureFlags.BANK_KEYS, canEdit: req.user.role === 'admin' });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/bank-features', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador general.' });
+    const raw = (req.body && typeof req.body.features === 'object') ? req.body.features : (req.body || {});
+    const patch = {};
+    for (const k of featureFlags.BANK_KEYS) if (raw && typeof raw[k] === 'boolean') patch[k] = raw[k]; // SOLO llaves de banco
+    const info = await featureFlags.set(patch, req.user.username);
+    if (info.changed.length) {
+      logger.info(`[features] (bancos) ${req.user.username}: ${info.changed.map(k => k + '=' + (info.after[k] ? 'ON' : 'OFF')).join(', ')}`);
       await _onFeaturesChanged(info, req.user.username);
     }
     res.json({ success: true, features: info.after, changed: info.changed });
