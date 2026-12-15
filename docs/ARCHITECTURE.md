@@ -1658,6 +1658,18 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   **Recuperación:** lo salteado del BANCO vuelve con la recorrida (camina `BankMovement`); lo salteado de un COMPROBANTE no lo
   recupera nadie (ese cliente sigue con el CBU de todos; DNI a mano si hace falta).
   **Límite conocido:** `autoOk` / `failSince` y sus avisos son de la instancia que atiende la tarjeta, no de todas.
+- **Varias cuentas especiales con tope y rotación (#245, réplica #244):** `Config['dniCbu'].accounts[]` (hasta 3, clave fija por fila
+  `s1`–`s3`, `limitDay` / `limitMonth` en pesos o null, `paused`) + `onAllFull` (`normal` = todas llenas ⇒ el CBU de todos; `restart` =
+  otra vuelta: tope DIARIO × vuelta, el MENSUAL es duro). Forma vieja de una cuenta ⇒ `s1`. `dniCbu.pickAccount(cfg, usage)` elige SIN
+  estado la primera sin pausar que no llegó al tope; `_cbuForUser` la muestra y la anota en `User.cbuShownKey` / `cbuShownCbu` /
+  `cbuShownAt`. Lo cargado: `_dniCbuDepositAcct(user, null, null)` (en `/api/admin/deposit`, antes del `Transaction.create`; acá no hay
+  origen ni movimiento elegido) marca `metadata.dniCbuAcct` + `dniCbuCbu` según el comprobante especial reciente
+  (`Comprobante.dniCbuAcct` / `dniCbuCbu`) o la cuenta mostrada, SIEMPRE por CBU (las filas se pueden reordenar). Después del create,
+  `_dniCbuUsageTouch()`. `_dniCbuUsage` agrega hoy / mes argentino (`dniCbu.artBounds`) las marcadas sin `metadata.movementId` (índice
+  parcial `dniCbuAcct_ts`); `usageForCfg` las asigna a cada cuenta por su CBU. Memoria 20 s (con generación), 5 s sin reintentar tras
+  un fallo; sin lectura ⇒ la primera cuenta. Límite propio de este repo: una carga manual que consume un movimiento del banco
+  (`hgcashConsumeOnManualDeposit`) no queda con `movementId` y suma igual (rota antes). Despliegue por tandas: no tocar la tarjeta
+  mientras convivan instancias viejas.
 
 **Trampas:**
 - Toda fuente NUEVA de DNI automático mira `own.autoOk` antes de aprender (y devuelve `skip:'own_unknown'`); no dar por leída una lectura fallida.
@@ -1671,6 +1683,9 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - Un documento de Finpro sin marca o sin clave inequívoca no se usa; no volver a deducir "vino de Coelsa" por descarte.
 - No poner `await` a `_dniCbuAfterComprobante` / `_dniCbuLearnFromMovement` en los flujos de carga.
 - No sumar el CBU especial a `Config['cbu']`, la rotación ni las cuentas de un banco: dejaría de ser "sin carga automática".
+- #245 (réplica #244): un flujo NUEVO de carga manual que pueda recibir plata de una cuenta especial tiene que marcar la Transaction
+  con `_dniCbuDepositAcct` (si no, esa plata no cuenta para el tope y la rotación se queda corta). La marca solo sirve SIN
+  `metadata.movementId`. La clave de cuenta es la fila del panel: no reordenar las filas en el código.
 - `special_cbu` es un valor nuevo de `Comprobante.bankMatchStatus`: quien liste comprobantes "sin matchear" tiene que saber que existe.
 - El DNI no va en claro a logs, notas, webhooks, exports, `StaffAudit` ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).
 - Si se cambia `PROMPT` de la IA de comprobantes, `PROMPT_DOCS` se arma a partir de él; si no encuentra la línea

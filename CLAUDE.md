@@ -160,7 +160,9 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   permitidos: config / DNI a mano / recorrida = admin (`canAdmin` + `_isGeneralAdminReq`, que acá equivale a `role==='admin'`: no hay
   equipos); ver = admin, depositor, withdrawer, cajero; modo = admin, depositor, cajero. La ficha y el modo (`/api/admin/dni-cbu/user/*`)
   son de la sección Chats en `STAFF_SECTION_API`: una ruta nueva que muestre el DNI tiene que colgar de una sección. Con documentos
-  pedidos a la IA, `rawText` va por lista blanca (`safeRawText`): no volver a guardar el texto crudo. No renombrar `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====`. Detalle en
+  pedidos a la IA, `rawText` va por lista blanca (`safeRawText`): no volver a guardar el texto crudo. No renombrar `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====`. **#245 (réplica #244):**
+  hasta 3 cuentas especiales con tope diario / mensual que rotan (`dniCbu.pickAccount`, sin estado); lo cargado sale de las cargas
+  MANUALES marcadas con `_dniCbuDepositAcct` (`metadata.dniCbuAcct`): un flujo nuevo de carga manual tiene que marcarlas. Detalle en
   `docs/ARCHITECTURE.md` §12. Test: `node scripts/test-dni-cbu.js`.
 - **Bono GENERAL de carga (#240, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS → "🎉 Bono general
   de carga", APAGADO por defecto, fecha de fin obligatoria, se apaga solo). Compite DENTRO de `resolveAutoBonus` (`_generalDepositBonusFor`):
