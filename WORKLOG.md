@@ -10,6 +10,12 @@
 
 ### 244. 🔌 Llaves de banco con ruta propia atada a 🏛️ Bancos — Configuración — admin-sw v79
 
+> **Auditoría 2026-12-15 (réplica del #225b de AUTOREEMBOLSOSjygactivo):** `featureFlags.set` leía las llaves de la memoria de 30 s
+> (`getAll()`) y grababa el objeto completo: guardar una llave podía devolver a su valor viejo otra cambiada hace segundos en otra
+> instancia, y con la base caída se grababan los valores de fábrica en TODAS. Ahora lee la base directo (`invalidate()` +
+> `Config.get`) y, si no contesta, tira: la ruta responde error y no se guarda nada.
+
+
 **Problema que dejó abierto el #243:** el bloque 🔌 leía y guardaba por `/api/admin/features`, que en "👁️ Qué ve cada tipo de admin"
 (#233, `STAFF_SECTION_API`) es de `commands`. Un admin general con COMANDOS oculto y Bancos visible recibía 403 al guardar la llave.
 - **Ruta nueva `GET/POST /api/admin/bank-features`** (justo después de `/api/admin/features`, misma auth: `authMiddleware, adminMiddleware`;
