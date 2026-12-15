@@ -1006,12 +1006,13 @@ const STAFF_SECTION_API = {
   users: [['/api/admin/users', 'exact'], ['/api/admin/users/export', 'all']],
   transactions: [['/api/admin/transactions', 'all']],
   fraud: [['/api/admin/fraud', 'all']],
-  commands: [['/api/admin/commands', 'write'], ['/api/admin/config', 'write'], ['/api/admin/features', 'write'], ['/api/admin/registration-mode', 'write'], ['/api/admin/dni-cbu/config', 'write'], ['/api/admin/dni-cbu/backfill', 'write'], // #242: la tarjeta 🪪 CBU por DNI vive en COMANDOS (la ficha de un cliente, que usa el chat, NO va acá)
+  commands: [['/api/admin/commands', 'write'], ['/api/admin/config', 'write'], ['/api/admin/features', 'write'], ['/api/admin/registration-mode', 'write'], // #245: la tarjeta 🪪 CBU por DNI pasó a banksConfig
     ['/api/admin/bonus-rollover', 'write'], ['/api/admin/bonus-cap', 'write'], ['/api/admin/general-deposit-bonus', 'write'], ['/api/admin/install-bonus-config', 'write'], ['/api/admin/instant-cashback', 'write'],
     ['/api/admin/refund-percents', 'write'], ['/api/admin/refund-tiers', 'write'], ['/api/admin/vip-levels', 'write'], ['/api/admin/fire-milestones', 'write'],
     ['/api/admin/community-code', 'write'], ['/api/admin/community', 'write'], ['/api/admin/owners', 'write']],
   banksConfig: [['/api/admin/hgcash', 'write'], ['/api/admin/cbu', 'write'], ['/api/admin/finpro', 'write'], ['/api/admin/banks', 'write'],
-    ['/api/admin/bank-provider', 'write'], ['/api/admin/bank-rotation', 'write'], ['/api/admin/payout-sources', 'write']], // #236: /api/admin/bank-in-use NO va acá (lo usan todos los roles menos comunidad, ver _bankCanSwitch) · #235 Finpro, bancos automáticos, rotación y cuenta en uso
+    ['/api/admin/bank-provider', 'write'], ['/api/admin/bank-rotation', 'write'], ['/api/admin/payout-sources', 'write'],
+    ['/api/admin/dni-cbu/config', 'write'], ['/api/admin/dni-cbu/backfill', 'write']], // #236: /api/admin/bank-in-use NO va acá (lo usan todos los roles menos comunidad, ver _bankCanSwitch) · #235 Finpro, bancos automáticos, rotación y cuenta en uso
   datos: [['/api/admin/datos', 'all']],
   datos2: [['/api/admin/datos2', 'all']],
   datosIa: [['/api/admin/datos-ia', 'all'], ['/api/admin/datos-ia-pin', 'all']],
@@ -4833,7 +4834,7 @@ async function _onFeaturesChanged(info, by) {
 }
 app.get('/api/admin/features', authMiddleware, adminMiddleware, async (req, res) => {
   try {
-    res.json({ success: true, features: await featureFlags.getAll(), defaults: featureFlags.DEFAULTS, labels: featureFlags.LABELS, canEdit: req.user.role === 'admin' });
+    res.json({ success: true, features: await featureFlags.getAll(), defaults: featureFlags.DEFAULTS, labels: featureFlags.LABELS, bankKeys: featureFlags.BANK_KEYS, canEdit: req.user.role === 'admin' });
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.post('/api/admin/features', authMiddleware, adminMiddleware, async (req, res) => {
@@ -4884,7 +4885,7 @@ app.post('/api/admin/registration-mode', authMiddleware, adminMiddleware, async 
 // ============================================================
 // Pedido del dueño (2026-12-06): a los clientes cuyo DNI cae en un RANGO configurable (o que el staff marcó a mano) se les
 // muestra un CBU ESPECIAL, distinto del de todos y SIN carga automática; el resto ve exactamente lo de siempre.
-// DOS llaves, las dos APAGADAS de fábrica: `featureFlags.dniCbu` (COMANDOS → 🧩 Funciones) y `Config['dniCbu'].enabled`
+// DOS llaves, las dos APAGADAS de fábrica: `featureFlags.dniCbu` (🏛️ Bancos — Configuración → 🔌 Funciones de banco, #245) y `Config['dniCbu'].enabled`
 // (+ rango, CBU, titular y banco completos). Sin las dos ⇒ todo idéntico a antes: nadie ve otro CBU, no se escribe ningún
 // campo nuevo, el pedido a la IA de comprobantes es el mismo y las rutas de acá contestan 404 FEATURE_OFF.
 //
@@ -4898,7 +4899,7 @@ app.post('/api/admin/registration-mode', authMiddleware, adminMiddleware, async 
 // Privacidad: los campos de User son `select:false`; el DNI va enmascarado en logs y notas, nunca a la app ni a publicistas.
 const DNI_CBU_KEY = 'dniCbu';
 const DNI_CBU_ALERTS_KEY = 'dnicbualerts'; // Config guarda la clave en minúsculas
-const _dniCbuOff = (res) => res.status(404).json({ error: 'CBU por DNI está apagado (COMANDOS → 🧩 Funciones).', code: 'FEATURE_OFF' });
+const _dniCbuOff = (res) => res.status(404).json({ error: 'CBU por DNI está apagado (🏛️ Bancos — Configuración → 🔌 Funciones de banco).', code: 'FEATURE_OFF' });
 
 // Config ACTIVA (llave prendida + activada + completa) o null. Con la llave apagada no toca la base.
 async function _dniCbuActive() {

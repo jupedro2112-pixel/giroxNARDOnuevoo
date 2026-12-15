@@ -4,7 +4,26 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-06**
+> **Última actualización: 2026-12-15**
+
+## Sesión 2026-12-15
+
+### 243. 🔌 CBU por DNI se prende en 🏛️ Bancos — Configuración (no en COMANDOS) — réplica #245 de AUTOREEMBOLSOSjygactivo — admin-sw v78
+
+**Pedido del owner (2026-12-15):** "que todo lo que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION y no desde COMANDOS".
+- La tarjeta 🪪 CBU por DNI (la de UNA cuenta, #242; sin el #244 de 3 cuentas) se movió tal cual de COMANDOS a 🏛️ Bancos — Configuración,
+  debajo de "💳 Datos de pago que ve el cliente (CBU)". Arriba de ella, bloque nuevo **🔌 Funciones de banco — prender / apagar** (solo admin
+  general) con la llave `dniCbu` (`loadBankFeatures` / `saveBankFeatures`, llamado desde `loadBanksConfigSection`).
+- Misma llave (`Config['features']`) y misma ruta (`/api/admin/features`): `featureFlags.BANK_KEYS = ['dniCbu']`, el GET las devuelve como
+  `bankKeys` y COMANDOS → 🧩 Funciones ya no las lista ni las nombra en "Prendidas" ni pide la tarjeta 🪪. Guardar en 🔌 manda SOLO lo que
+  el admin cambió respecto de lo dibujado y redibuja con la respuesta del POST (sin releer: con varias instancias una relectura podía volver
+  con el valor viejo). El mensaje "CBU por DNI está apagado" apunta a Bancos.
+- **Adaptaciones vs. la fuente:** sin PEPEPAY (este repo no lo tiene). Este repo oculta secciones por rol (#233, `STAFF_SECTION_API`):
+  las rutas de la tarjeta (`/api/admin/dni-cbu/config` y `/backfill`, escritura) pasaron de `commands` a `banksConfig`. `/api/admin/features`
+  sigue en `commands` (la comparten las dos secciones): un admin general con COMANDOS oculto no puede guardar la llave desde 🔌 (403); el
+  dueño de Seguridad ve todo siempre.
+- Tests: `test-dni-cbu.js` 389 OK (3 nuevos del #245 + los de secciones/enganches adaptados). Falla previa sin relación:
+  `test-sorteos-server.js` (también falla en el HEAD anterior).
 
 ## Sesión 2026-12-06
 

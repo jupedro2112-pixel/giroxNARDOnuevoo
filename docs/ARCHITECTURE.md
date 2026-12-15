@@ -1583,7 +1583,7 @@ primera de la lista" de `GET /accounts`. Test: `node scripts/test-payout-source.
 
 A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuenta sin carga automática); al resto, el de siempre.
 
-- **Llaves:** `featureFlags.dniCbu` (COMANDOS → 🧩 Funciones) + `Config['dniCbu']` (`enabled, desde, hasta, cbu, alias, titular, banco,
+- **Llaves:** `featureFlags.dniCbu` (🏛️ Bancos — Configuración → 🔌 Funciones de banco, #243) + `Config['dniCbu']` (`enabled, desde, hasta, cbu, alias, titular, banco,
   ownDocs`). `dniCbu.normalizeConfig` solo da `active:true` con todo completo y válido. `_dniCbuActive()` devuelve la config activa o `null`.
 - **Archivos:** `src/services/dniCbu.js` (reglas puras; igual al de la fuente salvo el rol `cajero`), bloque `// ===== #242 CBU POR DNI`
   de `server.js` (después de las rutas de `registration-mode`), bloque `// ====== #242 CBU por DNI` de `admin.js`.
@@ -1636,8 +1636,14 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Registro del staff (`StaffAudit`):** el middleware global guarda el cuerpo de cada escritura; `_AUDIT_SECRET_RX` incluye `^dni$`, así
   el DNI que carga a mano el admin general queda como `***`.
 - **Notas internas del chat:** las reciben todos los roles del panel (incluida `comunidad`) ⇒ no llevan el DNI, ni enmascarado.
-- **Panel:** tarjeta `dniCbuHeader` / `dniCbuForm` en COMANDOS (después de "👤 Registro de clientes"), cartel `#chatDniCbuBanner` en el
-  chat, distintivo `cbuSpecial` en Usuarios; `loadDniCbuCard()` se llama desde `loadFeaturesCard`.
+- **Panel:** tarjeta `dniCbuHeader` / `dniCbuForm` en 🏛️ Bancos — Configuración (#243, réplica #245: debajo de "💳 Datos de pago", antes
+  en COMANDOS), cartel `#chatDniCbuBanner` en el chat, distintivo `cbuSpecial` en Usuarios; `loadDniCbuCard()` se llama desde
+  `loadBankFeatures` (que corre en `loadBanksConfigSection`) y al cambiar la llave en `saveBankFeatures`.
+- **Dónde se prende (#243, owner: "todo lo de BANCO / CBU se activa desde Bancos — Configuración"):** la llave `dniCbu` está en el bloque
+  "🔌 Funciones de banco" de 🏛️ Bancos — Configuración, NO en COMANDOS. Misma llave `Config['features']` y misma ruta `/api/admin/features`
+  (manda solo las llaves de `featureFlags.BANK_KEYS` que cambiaron; el server mezcla). COMANDOS → 🧩 Funciones las filtra con `bankKeys`.
+  Secciones ocultas: `dni-cbu/config` y `dni-cbu/backfill` son de `banksConfig`; `/api/admin/features` sigue en `commands`. Una llave
+  NUEVA de banco se suma a `BANK_KEYS`.
 
 - **Sin la lista automática no se aprende (#242c / #242d):** `_dniCbuOwn` devuelve `autoOk` (= `_dniCbuOwnAuto` pudo leer el banco
   al menos una vez en esta instancia; lista vacía también vale) y `autoFailSince`. Con `autoOk:false` ni
