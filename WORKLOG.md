@@ -4,7 +4,31 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15**
+> **Última actualización: 2026-12-16**
+
+## Sesión 2026-12-16
+
+### 246. 🏅 Niveles VIP — lectura PARCIAL del batch de stats (un publicista lento congelaba el progreso de todos) — réplica #277 de BUFFALOGIROX
+
+**Problema:** `girox.getPlayersStatsBatch` agrupa los jugadores por key (master / cada publicista) y hace un request por grupo;
+si UN grupo fallaba, devolvía fallo para la tanda entera. Las keys de publicista se cortan por timeout (20 s) muy seguido
+(en BUFFALOGIROX: 8.253 cortes en 3 días) ⇒ el motor VIP descartaba también los datos de los jugadores de la master y de los
+otros publicistas, y el progreso VIP quedaba congelado días.
+
+**Fix (opt-in, solo VIP):**
+- `giroxService.getPlayersStatsBatch(…, opts)`: `opts.partial` sigue con los demás grupos y devuelve
+  `success:true, partial:true, failed:[usernames], error`; si NINGÚN grupo contestó ⇒ `success:false` como siempre.
+  `opts.timeoutMs` viaja a `_request({ timeoutMs })` → timeout de axios (sin él, `GIROX_TIMEOUT_MS` de siempre).
+- `vipLevelService._statsOpts()` = `{ partial:true, retryable:false, timeoutMs: VIP_STATS_TIMEOUT_MS || 35000 }` (mínimo 5000),
+  usado en el mes corriente y en los meses pasados del sweep. Parcial ⇒ `warn` + `summary.errors += 1` y sigue con lo que
+  contestó. Sin reintentos: el próximo tick (30 min) es el reintento. Escribir parcial es seguro (buckets con `$set` por
+  usuario, acumulado con `$max`); en el sweep, los cortados no quedan `closed` ⇒ el próximo sweep los vuelve a pedir.
+- Los demás callers (reembolsos, sorteos, referidos…) NO pasan `partial`: contrato de siempre (un grupo falla ⇒ falla todo).
+
+**Diferencias con el origen:** ninguna de fondo (mismo agrupado por key). Acá el grupo de la master ya iba con
+`readOnly:true` fijo (en BUFFALO `readOnly: !gk`); no se tocó.
+
+**Test:** `node scripts/test-vip-partial.js` (7 OK, copiado sin cambios de mocks).
 
 ## Sesión 2026-12-15
 
