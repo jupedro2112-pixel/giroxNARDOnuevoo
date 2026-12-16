@@ -8,6 +8,25 @@
 
 ## Sesión 2026-12-16
 
+### 248. 🔒 Registro público — ya no vincula un jugador de 1girox que existe sin probar su clave — réplica #279c de BUFFALOGIROX
+
+**Problema (robo de cuenta, plata real):** `/api/auth/register` y la rama master de `/api/landing/signup` llaman a
+`girox.syncUserToPlatform`; si el nombre YA existía en 1girox (y no en nuestra base) devolvía `alreadyExists` y la ruta creaba
+la cuenta local VINCULADA a ese jugador con la clave de quien se registraba, sin probar la clave del jugador real. Cualquiera
+con un SMS propio podía quedarse con un jugador que nunca entró a la app y retirar su saldo.
+
+**Fix:** en el alta pública, `alreadyExists` ⇒ rechazo ANTES de crear User / ChatStatus / ReferralEvent:
+- `/api/auth/register`: 400 "Ese nombre de usuario ya está en uso. Elegí otro.".
+- `/api/auth/register-quick` (cerrado con 410): mismo corte, por si se reabre.
+- `/api/landing/signup` rama master: 409 "No pudimos crear tu cuenta con ese nombre. Probá de nuevo." (el nombre lleva sufijo al
+  azar: otro intento sale con otro). La rama de publicista ya rechazaba (`createUserAsPublisher` devuelve `success:false`).
+
+**Sin cambios a propósito:** login (vincula solo después de `girox.validateCredentials`), alta desde el panel (`/api/users`,
+`/api/admin/users`), alta del publisher_admin, auto-reparación del SSO (`platformSessionHandler`, usuario ya logueado),
+`initializeData`, clientes de la plataforma. Acá hay una sola plataforma (1girox), sin `plat.*`.
+
+Test: `node scripts/test-signup-no-link.js` (5 OK). `test-sorteos-server.js` ya fallaba antes del cambio (igual con y sin él).
+
 ### 247. 💸 Reembolsos — la pantalla mostraba $0 a los que más juegan y el cobro fallaba una y otra vez — réplica #278 de BUFFALOGIROX
 
 **Problema:** `/api/refunds/status` pide el netwin del período a `getPlayerStats`; para los jugadores grandes el MES entero tarda

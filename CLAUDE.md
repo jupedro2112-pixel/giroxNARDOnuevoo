@@ -74,6 +74,10 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   re-apunta el dominio del `redirect_url` (`applyPlayDomain`) y el CSP suma ese dominio (`_setCasinoFrameOrigin`). Usar
   `girox.getPlayUrl()`, nunca "https://1girox.com" fijo en código nuevo. Test: `node scripts/test-casino-url.js`.
 
+- **Alta pública = nunca vincular (#248, réplica #279c de BUFFALOGIROX):** una ruta de registro SIN staff (`/api/auth/register`,
+  `/api/landing/signup`, `register-quick` aunque esté en 410, o una nueva) rechaza el `alreadyExists` de 1girox ANTES de crear nada
+  local: no prueba la clave del jugador y vincular = robarle la cuenta y el saldo. Solo el login (valida la clave) y el panel vinculan.
+  Test: `node scripts/test-signup-no-link.js`.
 - **JWT_SECRET y otros secrets** se cargan desde AWS SSM en el bootstrap async, NO al
   `require()`. Por eso hay lazy getters en `src/middlewares/auth.js` y rutas.
 - **IDEMPOTENCIA POR `reference` (lo más importante de la plataforma nueva).** Cargas,
