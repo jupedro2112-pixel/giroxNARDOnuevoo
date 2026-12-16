@@ -8,6 +8,22 @@
 
 ## Sesión 2026-12-16
 
+### 249b. 🔗 Registro compartido — correcciones de la auditoría independiente (adapta el #251d de AUTOREEMBOLSOSjygactivo) — admin-sw v82
+
+Con la llave apagada, todo igual que antes. `src/services/sharedLedger.js` no cambió.
+- **Forzar con otra transferencia igual:** se saltean las que tiene otra app (cada una con su nota) y la siguiente se reclama antes de usarla. El
+  consumo posterior toma exactamente la reclamada, o ninguna.
+- **Cargar a mano antes del aviso del banco:** con un único comprobante de ese monto y COELSA, la transferencia queda anotada como cargada.
+- **Banco en modo sombra:** la carga a mano también consume y registra lo vinculado en sombra en las últimas 24 h.
+- **Reclamo compartido con la automática de acá:** una carga a mano rechazada no suelta el reclamo si la transferencia cambió mientras tanto.
+- **Intento propio en duda:** ni el ciclo ni los enganches la cierran solos; dejan nota de POSIBLE CARGA DOBLE. Antes la carga a mano
+  chocaba siempre con el mismo 409: al forzar, se cierra como duplicada con la duda escrita.
+- **Carga a mano sin respuesta clara:** la transferencia queda "SIN CONFIRMAR: verificar en la plataforma".
+- **Ciclo:** anota primero lo más nuevo. **Soltar:** si el reclamo ya no existe limpia el texto y lo dice; una carga correcta también lo limpia.
+- No aplica acá: el cartel "son 2 transferencias" por base caída (la carga a mano nunca devuelve 409 por eso).
+
+Test: `node scripts/test-shared-ledger.js` (81 OK).
+
 ### 249. 🔗 Registro compartido de transferencias entre apps — réplica del #251 de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — admin-sw v81
 
 Varias apps del owner comparten banco y ninguna sabía si la transferencia ya se había cargado en otra. Ahora cada app puede anotar en una
@@ -26,7 +42,7 @@ de la FUENTE. Detalle en `docs/ARCHITECTURE.md` §13.
   (`featureFlags.isOn` acá da "apagada" si la base falla). Sin #252 (carga sin comprobante) ni #253.
 - **Límites:** una carga manual solo reclama si la transferencia ya estaba vinculada a ese cliente (intento automático fallido o en
   revisión); si no, se compara por el comprobante y queda anotada "a mano sin transferencia" (la otra app recibe un aviso, no frena). En
-  Finpro sin COELSA y con un id distinto en cada app no hay clave común. En modo sombra lo que se carga a mano no queda vinculado.
+  Finpro sin COELSA y con un id distinto en cada app no hay clave común. (Lo de modo sombra y el comprobante con COELSA: ver 249b.)
 - **Para prenderlo:** `BANK_SHARED_URI` en los secrets y `PUBLIC_BASE_URL` (o `BANK_SHARED_APP`) DISTINTO en cada app; primero en aviso. Un clon que
   comparte `SSM_PATH` necesita `BANK_SHARED_APP` / `PUBLIC_BASE_URL` propios en `SSM_SKIP_KEYS`.
 

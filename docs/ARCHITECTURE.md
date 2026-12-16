@@ -1724,9 +1724,16 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   tomada, sin base común o con un intento fallido acá (`chargeAttempts`) ⇒ `needs_review`.
 - **Carga manual:** `_hgManualCandidate` (solo lee; el mismo criterio que consume después) dice qué transferencia reclamar; sin candidata, en
   `block` se miran los comprobantes del cliente (COELSA, o titular + monto en 24 h). Frenada ⇒ 409 `SHARED_TAKEN` y el panel ofrece
-  confirmar (`sharedForce`): la transferencia ajena queda excluida del consumo (`excludeId`). Base común caída ⇒ carga con advertencia.
-- **`_sharedSyncTick` (1 min):** anota lo cargado acá en los últimos 3 días (`BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA DOBLE, chat +
+  confirmar (`sharedForce`): la transferencia ajena queda excluida del consumo (`excludeIds`) y se reclama la siguiente igual, si hay. Base común
+  caída ⇒ carga con advertencia. Con el registro prendido también cuentan las `shadow_matched` de las últimas 24 h. Solo suelta el reclamo si la
+  transferencia sigue como se la vio (`_sharedReleaseManual`: acá no se reserva antes de cargar y la automática usa el mismo reclamo).
+- **A mano sin transferencia:** va a `unlinked` y, con UN solo comprobante de ese monto con COELSA (sin forzar), se anota `c:<COELSA>` como cargada.
+- **Duda propia:** `chargeAttempts > 0` o `chargeError` con "SIN CONFIRMAR" / "verificar en la plataforma" (`_sharedPrevTry`; lo escribe `_sharedNoteUnsure`
+  tras una carga a mano sin respuesta clara). Nada la cierra sola: nota de POSIBLE CARGA DOBLE. Se cierra (`duplicate`, con la duda escrita) cuando el
+  cajero fuerza y la otra app ya la cargó. Quien escriba otro `chargeError` encima suma `_sharedKeepDoubt(anterior)`.
+- **`_sharedSyncTick` (1 min):** anota, primero lo más nuevo, lo cargado acá en los últimos 3 días (`BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA DOBLE, chat +
   Telegram), marca lo pendiente que cargó otra app y lee el historial de titulares (`Config['sharedledgerpeople']`; se relee al prender).
-- **Reclamo sin terminar de otra app:** Movimientos del banco → "🔓 Soltar" (admin general; más de 30 min y nunca algo ya cargado).
+- **Reclamo sin terminar de otra app:** Movimientos del banco → "🔓 Soltar" (admin general; más de 30 min y nunca algo ya cargado). Si
+  el reclamo ya no existe limpia el texto y lo dice.
 - **Rutas:** `/api/admin/shared-ledger` (GET / POST), `/remove-app`, `/release`: solo admin general, en `STAFF_SECTION_API.banksConfig`.
 - Test: `node scripts/test-shared-ledger.js`.

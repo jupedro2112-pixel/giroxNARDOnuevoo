@@ -1171,7 +1171,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v81', /CACHE_VERSION = 'v81'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v82', /CACHE_VERSION = 'v82'/.test(read('public/admin-sw.js')));
   t('PWA: no se tocó (sigue en v124 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v124'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
   // ===== #245 — la tarjeta y la llave viven en 🏛️ Bancos — Configuración (no en COMANDOS; réplica de AUTOREEMBOLSOSjygactivo)
   {

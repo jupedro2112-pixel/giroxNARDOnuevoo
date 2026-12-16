@@ -196,10 +196,52 @@ const trs = () => ((shared.cs.transfers || {}).rows || []);
   [a, b] = pair('block'); a.comp.rows.push({ ...COMP }); await a.call(D, { userId: 'u1', amount: 5000 }); await wait(); await b.load(mk('m1')); await wait();
   t('carga a mano SIN transferencia acá ⇒ la otra app recibe el aviso (no frena)', b.paid.length === 1 && /carga A MANO sin transferencia/.test(b.notes.join()), b.notes);
 
+  // ── #249b (auditoría de la réplica): C1…C8 ──
+  const two = () => [mine({ coelsaCode: 'A'.repeat(20) + '1', createdAt: new Date() }), mk('m2', { matchStatus: 'error', matchedUserId: 'u1', coelsaCode: 'A'.repeat(20) + '2', createdAt: new Date(Date.now() - 60000) })];
+  const FORCE = { userId: 'u1', amount: 5000, sharedForce: true }, MAN = { userId: 'u1', amount: 5000 };
+  [a, b] = pair('block'); await a.ledger.claim('a.com', a.ledger.transferKeys(two()[0]), {}); b.mov.rows.push(...two()); await b.call(D, FORCE);
+  t('C1 forzada con otra igual LIBRE ⇒ usa la segunda y la reclama', b.paid.length === 1 && b.m('m1').matchStatus === 'error' && b.m('m2').matchStatus === 'manual_charged' && trs().filter((x) => x.app === 'b.com').length === 2, [b.mov.rows, trs()]);
+  [a, b] = pair('block'); for (const m of two()) await a.ledger.markCharged('a.com', a.ledger.transferKeys(m), {}); b.mov.rows.push(...two()); await b.call(D, FORCE);
+  t('C1 forzada con las DOS en otra app ⇒ no consume ninguna y deja nota de las dos', b.paid.length === 1 && ['m1', 'm2'].every((x) => b.m(x).matchStatus === 'duplicate') && b.notes.filter((n) => /YA SE CARGÓ/.test(n)).length === 2, b.mov.rows);
+  [a, b] = pair('block'); a.comp.rows.push({ ...COMP, coelsaCode: COELSA }); await a.call(D, MAN); await wait(); r = await b.load(mk('m1'));
+  t('C2 a mano ANTES del aviso del banco ⇒ la otra app ya no la carga', a.paid.length === 1 && b.paid.length === 0 && r.matchStatus === 'duplicate', [a.notes, r]);
+  [a, b] = pair('block'); a.comp.rows.push({ ...COMP, coelsaCode: COELSA }); await a.call(D, FORCE); await wait(); t('C2 forzada ("es otra") ⇒ no anota la del comprobante', a.paid.length === 1 && !trs().length);
+  [a, b] = pair('block'); a.comp.rows.push({ ...COMP, coelsaCode: COELSA }, { ...COMP, id: 'c2', coelsaCode: 'B' + COELSA.slice(1) }); await a.call(D, MAN); await wait(); t('C2 con dos comprobantes iguales no adivina', a.paid.length === 1 && !trs().length);
+  [a, b] = pair('block'); a.comp.rows.push({ ...COMP, amount: null, coelsaCode: COELSA }); await a.call(D, MAN); await wait(); t('C2 comprobante sin monto leído ⇒ no anota', a.paid.length === 1 && !trs().length);
+  [a, b] = pair('warn'); await b.ledger.markCharged('b.com', ['c:' + COELSA], { username: 'otro2' }); a.comp.rows.push({ ...COMP, coelsaCode: COELSA }); await a.call(D, MAN); await wait(); t('C2 si otra app ya la tenía ⇒ alerta de carga doble', a.paid.length === 1 && /POSIBLE CARGA DOBLE/.test(a.notes.join()) && a.tg.length === 1, a.notes);
+  const shadow = (o) => mine(Object.assign({ matchStatus: 'shadow_matched', createdAt: new Date() }, o));
+  [a, b] = pair('block'); a.mov.rows.push(shadow()); await a.call(D, MAN); r = await b.load(mk('m1')); t('C3 banco en sombra: la carga a mano la consume y la registra', a.m('m1').matchStatus === 'manual_charged' && b.paid.length === 0, a.mov.rows);
+  [a, b] = pair('block'); a.mov.rows.push(shadow({ createdAt: new Date(Date.now() - 25 * 3600000) })); await a.call(D, MAN); t('C3 …de hace más de 24 h no', a.paid.length === 1 && a.m('m1').matchStatus === 'shadow_matched');
+  [a, b] = pair('block'); a.flags.sharedLedger = false; a.mov.rows.push(shadow()); await a.call(D, MAN); t('C3 …con el registro apagado, como siempre (no la toca)', a.paid.length === 1 && a.m('m1').matchStatus === 'shadow_matched' && !Object.keys(shared.cs).length);
+  [a, b] = pair('block'); for (let z = 0; z < 250; z++) a.mov.rows.push(mk('v' + z, { coelsaCode: null, matchStatus: 'auto_charged', chargedAt: new Date(Date.now() - 7200000) })); a.mov.rows.push(mk('nueva', { coelsaCode: null, matchStatus: 'auto_charged', chargedAt: new Date() })); await a.F._sharedSyncTick();
+  t('C4 con atraso se anota primero lo más nuevo', a.m('nueva').sharedSync === 'ok');
+  for (const [txt, ch] of [['la está pagando la automática', { matchStatus: 'claiming' }], ['la automática la intentó y quedó en duda', { chargeAttempts: 1 }]]) {
+    [a, b] = pair('block'); a.mov.rows.push(mine()); a.plat = async () => { Object.assign(a.m('m1'), ch); return RECHAZO; }; await a.call(D, MAN); await b.load(mk('m1'));
+    t('C5 a mano rechazada, pero ' + txt + ' ⇒ NO suelta el reclamo', trs().length === 2 && b.paid.length === 0, trs());
+  }
+  [a, b] = pair('block'); await a.ledger.markCharged('a.com', ['c:' + COELSA], { username: 'juan1' }); b.mov.rows.push(mine({ chargeAttempts: 2, chargeError: 'corte' })); await b.F._sharedSyncTick(); await b.F._sharedSyncTick();
+  t('C6 el ciclo no cierra una con intento propio y avisa UNA vez', b.m('m1').matchStatus === 'error' && b.m('m1').sharedTakenBy === 'a.com' && b.notes.filter((n) => /POSIBLE CARGA DOBLE/.test(n)).length === 1, b.notes);
+  r = await b.call(D, MAN); t('C6 carga a mano ⇒ 409, sigue abierta con la duda escrita', r.code === 409 && b.m('m1').matchStatus === 'error' && /ya cargada en a\.com.*verificar en la plataforma/.test(b.m('m1').chargeError), b.m('m1'));
+  r = await b.call(D, FORCE); const c6 = await b.call(D, MAN);
+  t('C6 forzada ⇒ se cierra conservando la duda, y la carga siguiente ya no choca', r.code === 200 && b.m('m1').matchStatus === 'duplicate' && /verificar en la plataforma/.test(b.m('m1').chargeError) && c6.code === 200 && b.paid.length === 2, [r, c6, b.m('m1')]);
+  [a, b] = pair('block'); await a.ledger.markCharged('a.com', ['c:' + COELSA], {}); await b.load(mk('m1', { chargeAttempts: 1 })); t('C6 la automática sobre una así ⇒ revisión + nota de posible carga doble', b.paid.length === 0 && b.m('m1').matchStatus === 'needs_review' && /POSIBLE CARGA DOBLE/.test(b.notes.join()), b.notes);
+  for (const p of [async () => CORTE, async () => { throw new Error('corte'); }]) {
+    [a, b] = pair('block'); sharedDown = true; a.mov.rows.push(mine()); a.plat = p; await a.call(D, MAN); const c7 = a.m('m1').chargeError; sharedDown = false; b.ledger._reset(async () => shared); a.ledger._reset(async () => shared);
+    await b.ledger.markCharged('b.com', ['c:' + COELSA], {}); await a.F._sharedSyncTick();
+    t('C7 a mano dudosa con la base común caída ⇒ queda "SIN CONFIRMAR" y el ciclo la respeta', /^SIN CONFIRMAR: verificar en la plataforma/.test(c7) && a.m('m1').matchStatus === 'error' && a.m('m1').sharedTakenBy === 'b.com', a.m('m1'));
+  }
+  [a] = pair('block'); a.flags.sharedLedger = false; a.mov.rows.push(mine()); a.plat = async () => CORTE; await a.call(D, MAN); t('C7 …con el registro apagado no escribe nada', !('chargeError' in a.m('m1')));
+  [a, b] = pair('block'); await a.ledger.claim('a.com', ['c:' + COELSA], {}); b.mov.rows.push(mine()); await b.call(D, MAN); trs().length = 0;
+  r = await b.call('POST /api/admin/shared-ledger/release', { movementId: 'm1' }); t('C8 Soltar sin reclamo ⇒ limpia el texto y lo dice', r.j.released === 0 && r.j.gone === true && b.m('m1').chargeError === null, r);
+  await a.ledger.claim('a.com', ['c:' + COELSA], {}); await b.call(D, MAN); r = await b.call('POST /api/admin/shared-ledger/release', { movementId: 'm1' }); t('C8 Soltar con un reclamo reciente ⇒ no toca nada', r.j.released === 0 && r.j.gone === false && /^tomada/.test(b.m('m1').chargeError), r);
+  trs().length = 0; await b.call(D, MAN); t('C8 una carga a mano correcta limpia "tomada (sin terminar)…"', b.m('m1').matchStatus === 'manual_charged' && b.m('m1').chargeError === null, b.m('m1'));
+  [a, b] = pair('block'); await a.ledger.claim('a.com', ['c:' + COELSA], {}); b.mov.rows.push(mine({ chargeError: 'SIN CONFIRMAR: verificar en la plataforma' })); await b.call(D, MAN); const c8 = b.m('m1').chargeError; trs().length = 0; await b.call('POST /api/admin/shared-ledger/release', { movementId: 'm1' });
+  t('C8 …pero la duda propia no se borra', /^tomada.*verificar en la plataforma/.test(c8) && /^SIN CONFIRMAR/.test(b.m('m1').chargeError), [c8, b.m('m1')]);
+
   // ── candidato de la carga manual (mismo criterio de siempre) ──
   [a] = pair(); a.mov.rows.push(mk('x1', { matchedUserId: 'u1', createdAt: new Date(1) }), mk('x2', { matchedUserId: 'u1', createdAt: new Date(2) }), mk('x3', { matchedUserId: 'u1', amount: 10, createdAt: new Date(3) }), mk('x4', { matchedUserId: 'u2', createdAt: new Date(4) }), mk('x5', { matchedUserId: 'u1', matchStatus: 'auto_charged', createdAt: new Date(5) }));
   const C = async (...z) => ((await a.F._hgManualCandidate(...z)) || {}).movementId;
-  t('candidato: el último de ese cliente con ese monto y sin cargar; excluir / preferir', await C('u1', 5000) === 'x2' && await C('u1', 5000, 'x2') === 'x1' && await C('u1', 5000, null, 'x1') === 'x1' && await C('u1', 5000, null, 'x4') === 'x2' && await C('u1', 1) === undefined);
+  t('candidato: el último de ese cliente con ese monto y sin cargar; excluir / preferir', await C('u1', 5000) === 'x2' && await C('u1', 5000, ['x2']) === 'x1' && await C('u1', 5000, null, 'x1') === 'x1' && await C('u1', 5000, null, 'x4') === undefined && await C('u1', 1) === undefined);
   a.hg = { enabled: false }; t('candidato: con los dos bancos apagados, ninguno', await C('u1', 5000) === undefined);
 
   // ── rutas y llave ──
