@@ -23,6 +23,8 @@ Con la llave apagada, todo igual que antes. `src/services/sharedLedger.js` no ca
 - No aplica acá: el cartel "son 2 transferencias" por base caída (la carga a mano nunca devuelve 409 por eso).
 
 Test: `node scripts/test-shared-ledger.js` (81 OK).
+- **Segunda auditoría (aprobada: apagado, aviso y, tras unos días en aviso, frenar).** Últimos dos detalles: el MISMO comprobante mandado
+  dos veces cuenta como uno al anotar su COELSA, y "Soltar" solo libera reclamos de OTRAS apps (uno propio puede ser de una carga en duda).
 
 ### 249. 🔗 Registro compartido de transferencias entre apps — réplica del #251 de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — admin-sw v81
 
