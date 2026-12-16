@@ -8,6 +8,28 @@
 
 ## Sesión 2026-12-16
 
+### 247. 💸 Reembolsos — la pantalla mostraba $0 a los que más juegan y el cobro fallaba una y otra vez — réplica #278 de BUFFALOGIROX
+
+**Problema:** `/api/refunds/status` pide el netwin del período a `getPlayerStats`; para los jugadores grandes el MES entero tarda
+más de 20 s ⇒ timeout ⇒ la pantalla mostraba $0. El reclamo (`fresh:true`) se cortaba igual ("probá en unos minutos") o, con los
+reintentos, pasaba los 60 s de nginx (el cliente veía "error" aunque la plata entraba; sin pago doble por la reference fija).
+
+**Fix:**
+- `giroxService.getPlayerStats(…, opts)`: opciones nuevas `staleOk`, `timeoutMs`, `retryable`, `maxQueueWaitMs`
+  (→ `_request` → `_acquireSlot(lane, maxWaitMs)`).
+  - `staleOk` (SOLO pantalla, nunca con `fresh`): con una lectura buena guardada (`_statsLastGood`, sin vencimiento, tope 20.000
+    claves) contesta AL INSTANTE; si tiene más de 10 min la refresca de fondo (50 s, un intento, 3 min de espera tras un fallo por
+    clave). Sin lectura guardada: UNA lectura larga de fondo por clave (`_statsLongReads`, 50 s); la pantalla espera ~18 s y si no
+    llegó contesta `code:'pending'` (se muestra 0 como antes) mientras la lectura sigue y deja el valor para la próxima apertura.
+  - Reclamos semanal y mensual: `{ fresh:true, retryable:false, timeoutMs:_REFUND_CLAIM_STATS_TIMEOUT_MS, maxQueueWaitMs:5000 }`
+    (env `REFUND_CLAIM_STATS_TIMEOUT_MS`, 5–40 s, de fábrica 35 s): lectura ≤ ~40 s, deja lugar al crédito antes de los 60 s.
+    **Una lectura vieja NUNCA llega a un pago.** No subirlo sin subir antes el corte de nginx / ALB.
+- Límite: la lectura buena vive en memoria de cada instancia (se pierde al desplegar).
+
+**Diferencias con el origen:** acá no hay reembolso diario (el reclamo diario devuelve "ya no está disponible" y la pantalla solo
+pide semanal + mensual) ⇒ solo 2 lecturas en la pantalla y 2 reclamos. La última lectura buena se guarda sin el `raw` de
+diagnóstico (acá `includeRaw` lo mete en el objeto cacheado). Test: `node scripts/test-refund-slow.js` (12 OK).
+
 ### 246. 🏅 Niveles VIP — lectura PARCIAL del batch de stats (un publicista lento congelaba el progreso de todos) — réplica #277 de BUFFALOGIROX
 
 **Problema:** `girox.getPlayersStatsBatch` agrupa los jugadores por key (master / cada publicista) y hace un request por grupo;

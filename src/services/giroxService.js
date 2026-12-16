@@ -227,10 +227,10 @@ function _sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 /** Espera a que haya lugar en la ventana de rate limit DE ESA KEY.
  *  Devuelve false si esperar sería excesivo. */
-async function _acquireSlot(laneKey) {
+async function _acquireSlot(laneKey, maxWaitMs) {
   const lane = laneKey || 'master';
   const limit = _laneLimit(lane); // las keys de consultas pueden tener techo propio (:rpm)
-  const deadline = Date.now() + MAX_QUEUE_WAIT_MS;
+  const deadline = Date.now() + (maxWaitMs !== null && maxWaitMs !== undefined && Number(maxWaitMs) >= 0 ? Number(maxWaitMs) : MAX_QUEUE_WAIT_MS); // REEMBOLSO-LENTO: el reclamo pide una espera corta
   for (;;) {
     const now = Date.now();
     const arr = (_laneTimestamps.get(lane) || []).filter((t) => now - t < WINDOW_MS);
@@ -401,7 +401,7 @@ function _parseRetryAfter(headers) {
  * @param {boolean} [opts.readOnly]     lectura pura → si hay key de consultas y la request
  *                                      iría por la MASTER, firma con la de consultas (cupo aparte)
  */
-async function _request({ method, path, body, label, retryable = true, username = null, apiKey = null, readOnly = false, timeoutMs = null }) {
+async function _request({ method, path, body, label, retryable = true, username = null, apiKey = null, readOnly = false, timeoutMs = null, maxQueueWaitMs = null }) {
   if (!isEnabled()) {
     logger.error('[girox] GIROX_API_URL / GIROX_API_KEY no configurados');
     return { ok: false, error: 'La plataforma no está configurada. Avisale al soporte.', code: 'not_configured', httpStatus: null };
@@ -428,7 +428,7 @@ async function _request({ method, path, body, label, retryable = true, username 
       await _sleep(wait);
     }
 
-    if (!(await _acquireSlot(keyOverride || getApiKey()))) {
+    if (!(await _acquireSlot(keyOverride || getApiKey(), maxQueueWaitMs))) {
       logger.warn(`[girox] ${label} — rate limit local saturado (${_laneLimit(keyOverride || getApiKey())}/min${keyOverride && getReadsKeys().includes(keyOverride) ? ', key consultas' : ''}), abortando`);
       return { ok: false, error: 'La plataforma está saturada. Reintentá en un minuto.', code: 'rate_limited_local', httpStatus: null };
     }
@@ -592,6 +592,23 @@ const _playerInvalidatedAt = new Map(); // usernameLower → ts de la última in
 // Cache de stats/netwin (getPlayerStats) — status de reembolso. Ver getPlayerStats.
 const STATS_CACHE_TTL_MS = Number(process.env.GIROX_STATS_CACHE_MS || 90000);
 const _statsCache = new Map();         // "user|from|to" → { data, ts }
+// REEMBOLSO-LENTO (2026-12-16, réplica #278 de BUFFALOGIROX): ÚLTIMA lectura buena por clave, SIN vencimiento, solo para MOSTRAR
+// (opts.staleOk). La pantalla de reembolsos de los jugadores que más juegan pedía todo el mes anterior y se cortaba a los 20 s ⇒
+// el perfil mostraba $0. Los rangos de la pantalla son períodos CERRADOS: mostrar la última lectura buena es lo correcto. Tope de
+// tamaño (borra la más vieja). NUNCA se usa para pagar: los reclamos piden `fresh:true` y no pasan staleOk.
+const _statsLastGood = new Map();
+const STATS_LAST_GOOD_MAX = 20000;
+// Con una lectura buena guardada, la pantalla la recibe AL INSTANTE y, si tiene más de 10 min, se refresca en segundo plano (una
+// sola vez por clave a la vez, un solo intento de 50 s; si falla, no se reintenta antes de 3 min por clave). Sin lectura guardada,
+// UNA lectura larga de fondo por clave (50 s): la pantalla la espera ~18 s y, si no llegó, contesta sin dato (`code:'pending'`)
+// mientras la lectura sigue y deja guardado el valor para la próxima apertura.
+const STATS_LAST_GOOD_REFRESH_MS = 10 * 60 * 1000;
+const STATS_BG_TIMEOUT_MS = 50000;
+const STATS_SCREEN_WAIT_MS = 18000;
+const STATS_REFRESH_FAIL_COOLDOWN_MS = 3 * 60 * 1000;
+const _statsRefreshing = new Set();
+const _statsRefreshFailAt = new Map();
+const _statsLongReads = new Map(); // clave → promesa de la lectura larga en vuelo
 
 /** Borra el saldo cacheado de un usuario (se llama tras cada operación de plata)
  *  y registra CUÁNDO se invalidó, para que una lectura que venía en vuelo no
@@ -1472,16 +1489,60 @@ async function getPlayerStats(username, fromDate, toDate, label = 'stats', opts 
     const _c = _statsCache.get(_statsKey);
     if (_c && (Date.now() - _c.ts) < STATS_CACHE_TTL_MS) return _c.data;
   }
+  // REEMBOLSO-LENTO (pantalla): con una lectura buena guardada se contesta YA; si es vieja, se refresca por detrás.
+  if (opts && opts.staleOk && !opts.fresh) {
+    const lg = _statsLastGood.get(_statsKey);
+    if (lg) {
+      const age = Date.now() - lg.ts;
+      const failAt = _statsRefreshFailAt.get(_statsKey) || 0;
+      if (age > STATS_LAST_GOOD_REFRESH_MS && !_statsRefreshing.has(_statsKey) && Date.now() - failAt > STATS_REFRESH_FAIL_COOLDOWN_MS) {
+        _statsRefreshing.add(_statsKey);
+        getPlayerStats(username, fromDate, toDate, label, { fresh: true, retryable: false, timeoutMs: STATS_BG_TIMEOUT_MS })
+          .then((x) => { if (x && x.success) _statsRefreshFailAt.delete(_statsKey); else _statsRefreshFailAt.set(_statsKey, Date.now()); })
+          .catch(() => { _statsRefreshFailAt.set(_statsKey, Date.now()); })
+          .finally(() => _statsRefreshing.delete(_statsKey));
+      }
+      return age > STATS_LAST_GOOD_REFRESH_MS ? Object.assign({}, lg.data, { stale: true, staleAt: lg.ts }) : lg.data;
+    }
+    // Sin lectura guardada: UNA lectura larga por clave (sigue aunque la pantalla ya haya contestado).
+    let longRead = _statsLongReads.get(_statsKey);
+    if (!longRead) {
+      longRead = getPlayerStats(username, fromDate, toDate, label, { fresh: true, retryable: false, timeoutMs: STATS_BG_TIMEOUT_MS })
+        .catch((e) => ({ success: false, error: (e && e.message) || 'error', code: 'exception' }))
+        .finally(() => _statsLongReads.delete(_statsKey));
+      _statsLongReads.set(_statsKey, longRead);
+    }
+    let timer = null;
+    const waited = await Promise.race([
+      longRead,
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), STATS_SCREEN_WAIT_MS); })
+    ]);
+    if (timer) clearTimeout(timer);
+    if (waited) return waited;
+    return { success: false, error: 'La plataforma está calculando tu período. Volvé a abrir en un momento.', code: 'pending' };
+  }
 
   const r = await _request({
     method: 'get',
     path: `/players/${encodeURIComponent(String(username))}/stats?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
     label: `${label}(${username}, ${from} → ${to})`,
     username,
-    readOnly: true
+    readOnly: true,
+    timeoutMs: (opts && opts.timeoutMs) || null, // REEMBOLSO-LENTO: un rango largo de un jugador grande puede pedir más espera
+    // REEMBOLSO-LENTO: un solo intento si se pide (reclamo: tiene que contestar antes del corte de 60 s de nginx). El resto,
+    // con los reintentos de siempre.
+    retryable: !(opts && (opts.retryable === false || (opts.staleOk && !opts.fresh))),
+    maxQueueWaitMs: (opts && opts.maxQueueWaitMs != null) ? opts.maxQueueWaitMs : null
   });
 
-  if (!r.ok) return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };
+  if (!r.ok) {
+    // REEMBOLSO-LENTO: solo para MOSTRAR (staleOk, nunca con fresh): la última lectura buena, marcada `stale`.
+    if (opts && opts.staleOk && !opts.fresh) {
+      const lg = _statsLastGood.get(_statsKey);
+      if (lg) return Object.assign({}, lg.data, { stale: true, staleAt: lg.ts });
+    }
+    return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };
+  }
 
   const d = r.data || {};
   const totals = _statsTotals(d.totals);
@@ -1510,6 +1571,10 @@ async function getPlayerStats(username, fromDate, toDate, label = 'stats', opts 
   };
   if (opts && opts.includeRaw) out.raw = d; // diagnóstico (stats-raw del panel)
   _statsCache.set(_statsKey, { data: out, ts: Date.now() }); // solo se cachea el éxito
+  // REEMBOLSO-LENTO: última lectura buena (sin vencimiento, con tope de tamaño; sin el `raw` de diagnóstico).
+  const { raw: _rawOmit, ...lgData } = out;
+  _statsLastGood.delete(_statsKey); _statsLastGood.set(_statsKey, { data: lgData, ts: Date.now() });
+  if (_statsLastGood.size > STATS_LAST_GOOD_MAX) _statsLastGood.delete(_statsLastGood.keys().next().value);
   return out;
 }
 

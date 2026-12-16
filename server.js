@@ -9683,6 +9683,12 @@ async function getRefundMinimums() {
  * 'monthly:2026-07'; los históricos del diario eliminado eran 'daily:2026-07-30'),
  * así que periodo+userId identifica la operación de forma estable para siempre.
  */
+// REEMBOLSO-LENTO (2026-12-16, réplica #278 de BUFFALOGIROX): el reclamo lee el período con `fresh` y, para los jugadores que más
+// juegan, el mes entero tardaba más de 20 s ⇒ "probá en unos minutos" una y otra vez. Al COBRAR: UN solo intento de hasta 35 s (env
+// REFUND_CLAIM_STATS_TIMEOUT_MS, 5–40 s) con a lo sumo 5 s de cola (`maxQueueWaitMs`): la lectura queda en ≤ ~40 s y deja lugar al
+// crédito antes del corte de 60 s de nginx. La pantalla, en cambio, usa la última lectura buena y una lectura larga de fondo.
+// No subirlo sin subir antes el corte de nginx / ALB.
+const _REFUND_CLAIM_STATS_TIMEOUT_MS = (() => { const t = Number(process.env.REFUND_CLAIM_STATS_TIMEOUT_MS); return Number.isFinite(t) && t >= 5000 && t <= 40000 ? t : 35000; })();
 function _refundReference(periodKey, userId) {
   const safe = String(periodKey).replace(/[^\w.-]/g, '-');
   return `vip-rf-${safe}-${userId}`.slice(0, 100); // la API limita la reference a 100 chars
@@ -9720,8 +9726,9 @@ app.get('/api/refunds/status', authMiddleware, async (req, res) => {
     // misma API key que el resto. Antes había que ir al PANEL de administración con un
     // Bearer de sesión y el ID numérico del jugador — se fue todo eso.
     const [wN, mN] = await Promise.all([
-      girox.getPlayerStats(username, weeklyFrom, weeklyTo, 'refund-weekly'),
-      girox.getPlayerStats(username, monthlyFrom, monthlyTo, 'refund-monthly')
+      // REEMBOLSO-LENTO (2026-12-16, réplica #278 de BUFFALOGIROX): solo MOSTRAR ⇒ si la plataforma se corta, la última lectura buena (no $0).
+      girox.getPlayerStats(username, weeklyFrom, weeklyTo, 'refund-weekly', { staleOk: true }),
+      girox.getPlayerStats(username, monthlyFrom, monthlyTo, 'refund-monthly', { staleOk: true })
     ]);
     // ⚠️ `netwin` POSITIVO = el jugador perdió (lo que se reembolsa). Negativo = ganó
     // en el período → no hay nada que devolver, se corta en 0.
@@ -9869,7 +9876,7 @@ app.post('/api/refunds/claim/weekly', authMiddleware, async (req, res) => {
 
       // NETWIN/GGR REAL del período (apostado − ganado), misma fuente que referidos.
       // fresh: es la RECLAMACIÓN (paga plata) → netwin exacto, no el cache del status.
-      const netRes = await girox.getPlayerStats(username, fromDate, toDate, 'refund-weekly', { fresh: true });
+      const netRes = await girox.getPlayerStats(username, fromDate, toDate, 'refund-weekly', { fresh: true, retryable: false, timeoutMs: _REFUND_CLAIM_STATS_TIMEOUT_MS, maxQueueWaitMs: 5000 }); // REEMBOLSO-LENTO: UN intento al COBRAR (lectura ≤ ~40 s: deja lugar al crédito antes de los 60 s de nginx)
       if (!netRes.success) {
         logger.warn(`[REFUND] weekly — no se pudo leer NETWIN de ${username}: ${netRes.error || 's/detalle'}`);
         return res.json({ success: false, message: 'No pudimos calcular tu pérdida en este momento (la plataforma está demorada). Probá en unos minutos.', canClaim: true });
@@ -10042,7 +10049,7 @@ app.post('/api/refunds/claim/monthly', authMiddleware, async (req, res) => {
 
       // NETWIN/GGR REAL del período (apostado − ganado), misma fuente que referidos.
       // fresh: es la RECLAMACIÓN (paga plata) → netwin exacto, no el cache del status.
-      const netRes = await girox.getPlayerStats(username, fromDate, toDate, 'refund-monthly', { fresh: true });
+      const netRes = await girox.getPlayerStats(username, fromDate, toDate, 'refund-monthly', { fresh: true, retryable: false, timeoutMs: _REFUND_CLAIM_STATS_TIMEOUT_MS, maxQueueWaitMs: 5000 }); // REEMBOLSO-LENTO: UN intento al COBRAR (lectura ≤ ~40 s: deja lugar al crédito antes de los 60 s de nginx)
       if (!netRes.success) {
         logger.warn(`[REFUND] monthly — no se pudo leer NETWIN de ${username}: ${netRes.error || 's/detalle'}`);
         return res.json({ success: false, message: 'No pudimos calcular tu pérdida en este momento (la plataforma está demorada). Probá en unos minutos.', canClaim: true });
