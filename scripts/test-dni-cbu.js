@@ -1171,22 +1171,22 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v80', /CACHE_VERSION = 'v80'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v81', /CACHE_VERSION = 'v81'/.test(read('public/admin-sw.js')));
   t('PWA: no se tocó (sigue en v124 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v124'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
   // ===== #245 — la tarjeta y la llave viven en 🏛️ Bancos — Configuración (no en COMANDOS; réplica de AUTOREEMBOLSOSjygactivo)
   {
     const secOf = (id) => { const i = html.indexOf('id="' + id + '"'); const k = html.lastIndexOf('<section id="', i); return html.slice(k + 13, html.indexOf('"', k + 13)); };
     t('#245: la tarjeta 🪪 y el bloque 🔌 Funciones de banco están en Bancos — Configuración', secOf('dniCbuForm') === 'banksConfigSection' && secOf('dniCbuHeader') === 'banksConfigSection' && secOf('bankFeaturesForm') === 'banksConfigSection' && secOf('dniCbuAccounts') === 'banksConfigSection');
-    t('#245: COMANDOS ya no lista las llaves de banco y Bancos guarda SOLO esas', /\.filter\(\(k\) => !bankKeys\.includes\(k\)\)/.test(adm) && /const _BANK_FEATURE_KEYS = \['dniCbu'\];/.test(adm) && /if \(_BANK_FEATURE_KEYS\.includes\(k\) && !!c\.checked !== \(_bankFeaturesShown\[k\] === true\)\) features\[k\]/.test(adm) && /_renderBankFeatures\(after, /.test(adm) && !/saveBankFeatures[\s\S]{0,2500}?\n\s+loadBankFeatures\(\);/.test(between(adm, 'async function saveBankFeatures(', '\n}\n')) && /loadBankFeatures\(\); \/\/ #245/.test(adm) && /window\.saveBankFeatures = saveBankFeatures/.test(adm) && /onclick="saveBankFeatures\(\)"/.test(html) && !/loadDniCbuCard\(\)/.test(between(adm, 'async function loadFeaturesCard(', '\n}\n')));
+    t('#245: COMANDOS ya no lista las llaves de banco y Bancos guarda SOLO esas', /\.filter\(\(k\) => !bankKeys\.includes\(k\)\)/.test(adm) && /const _BANK_FEATURE_KEYS = \['dniCbu', 'sharedLedger'\];/.test(adm) && /if \(_BANK_FEATURE_KEYS\.includes\(k\) && !!c\.checked !== \(_bankFeaturesShown\[k\] === true\)\) features\[k\]/.test(adm) && /_renderBankFeatures\(after, /.test(adm) && !/saveBankFeatures[\s\S]{0,2500}?\n\s+loadBankFeatures\(\);/.test(between(adm, 'async function saveBankFeatures(', '\n}\n')) && /loadBankFeatures\(\); \/\/ #245/.test(adm) && /window\.saveBankFeatures = saveBankFeatures/.test(adm) && /onclick="saveBankFeatures\(\)"/.test(html) && !/loadDniCbuCard\(\)/.test(between(adm, 'async function loadFeaturesCard(', '\n}\n')));
     const ffSrc = read('src/services/featureFlags.js');
-    t('#245: el server dice cuáles son las llaves de banco', /const BANK_KEYS = Object\.freeze\(\['dniCbu'\]\);/.test(ffSrc) && /module\.exports = \{ BANK_KEYS,/.test(ffSrc) && /bankKeys: featureFlags\.BANK_KEYS/.test(srv) && !/dniCbu: 'CBU por DNI \(tarjeta 🪪 en COMANDOS/.test(ffSrc));
+    t('#245: el server dice cuáles son las llaves de banco', /const BANK_KEYS = Object\.freeze\(\['dniCbu', 'sharedLedger'\]\);/.test(ffSrc) && /module\.exports = \{ BANK_KEYS,/.test(ffSrc) && /bankKeys: featureFlags\.BANK_KEYS/.test(srv) && !/dniCbu: 'CBU por DNI \(tarjeta 🪪 en COMANDOS/.test(ffSrc));
   }
   // ===== #244 — las llaves de banco tienen ruta propia atada a Bancos — Configuración (con COMANDOS oculto no da 403)
   {
     const mkSec2 = (src) => new Function(between(src, 'const STAFF_SECTION_API = {', '\n};') + '\n};\n' + between(src, 'function _sectionsForPath(', '\n}\n') + '\n}\nreturn _sectionsForPath;')(); // eslint-disable-line no-new-func
     const sp2 = mkSec2(srv);
     t('#244: POST /api/admin/bank-features cae en banksConfig (no en commands); el GET no se corta; /features sigue en commands', JSON.stringify(sp2('POST', '/api/admin/bank-features')) === '["banksConfig"]' && sp2('GET', '/api/admin/bank-features').length === 0 && JSON.stringify(sp2('POST', '/api/admin/features')) === '["commands"]' && sp2('GET', '/api/admin/features').length === 0);
-    t('#244 mutación: sin la entrada en banksConfig → se nota', mkSec2(mut(srv, ", ['/api/admin/bank-features', 'write']]", ']'))('POST', '/api/admin/bank-features').length === 0);
+    t('#244 mutación: sin la entrada en banksConfig → se nota', mkSec2(mut(srv, ", ['/api/admin/bank-features', 'write']", ''))('POST', '/api/admin/bank-features').length === 0);
     const bfBlock = between(srv, '// #244: las llaves de BANCO', '// #222 (réplica de #748/#975 de PICA ROJA): MODO DE REGISTRO');
     t('#244: rutas GET y POST /api/admin/bank-features con la auth de /features y SOLO admin general al guardar', /app\.get\('\/api\/admin\/bank-features', authMiddleware, adminMiddleware,/.test(bfBlock) && /app\.post\('\/api\/admin\/bank-features', authMiddleware, adminMiddleware,[\s\S]*?if \(req\.user\.role !== 'admin'\) return res\.status\(403\)/.test(bfBlock) && srv.indexOf("app.post('/api/admin/bank-features'") > srv.indexOf("app.post('/api/admin/features'"));
     // harness: el POST ejecutado con featureFlags falso

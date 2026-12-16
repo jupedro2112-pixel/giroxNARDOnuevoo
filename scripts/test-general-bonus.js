@@ -149,7 +149,7 @@ const { until, amount: bonus, cfg: getCfg, decide } = ctx._f;
   const rab = cut('resolveAutoBonus');
   t('resolveAutoBonus compara contra el general y devuelve el reservado si pierde', /_generalDepositBonusFor\(user, amount, c\.claimed \? bonus : 0/.test(rab) && /if \(c\.claimed\) await c\.revert\(\);/.test(rab));
   t('el settle del reservado corre solo si NO ganó el general', rab.indexOf('if (c.settle) await c.settle(bonus);') > rab.indexOf('_generalDepositBonusFor('));
-  const dep = src.slice(src.indexOf("app.post('/api/admin/deposit',"), src.indexOf("app.post('/api/admin/deposit',") + 30000);
+  const dep = src.slice(src.indexOf("app.post('/api/admin/deposit',"), src.indexOf('\n});\n', src.indexOf("app.post('/api/admin/deposit',")));
   t('carga manual: pasa el bono del cajero', /resolveAutoBonus\(user, parseFloat\(amount\), req\.user\.username \|\| 'agente', \{ agentBonus: _agentBonus \}\)/.test(dep));
   t('carga manual: rollover propio con ignoreGlobalRollover', /_genMult != null \? \{ ignoreGlobalRollover: true \}/.test(dep));
   t('carga manual: el general no gasta la promo ni el fueguito', /_effectiveBonus > 0 && !_auto\.general/.test(dep) && /bonusActuallyApplied && !_auto\.general/.test(dep));

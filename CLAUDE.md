@@ -56,6 +56,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   cargas, retiros, bonos, cambio de clave y login único/SSO).
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#235; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
 - `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#242, llave `dniCbu`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §12.
+- `src/services/sharedLedger.js` + bloque `#251 REGISTRO COMPARTIDO` de `server.js` — 🔗 registro compartido entre apps (#249, llave `sharedLedger`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §13.
 - `src/services/giroxUserLinkService.js` — resuelve y cachea `User.giroxUserId`.
 - `src/services/giroxPublisherKeys.js` — alta de jugadores con la API key del publicista.
 - `src/utils/periodRanges.js` — rangos de fecha (ayer / semana / mes) en hora argentina.
@@ -168,6 +169,12 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
   hasta 3 cuentas especiales con tope diario / mensual que rotan (`dniCbu.pickAccount`, sin estado); lo cargado sale de las cargas
   MANUALES marcadas con `_dniCbuDepositAcct` (`metadata.dniCbuAcct`): un flujo nuevo de carga manual tiene que marcarlas. Detalle en
   `docs/ARCHITECTURE.md` §12. Test: `node scripts/test-dni-cbu.js`.
+- **Registro compartido entre apps (#249, réplica del #251 de AUTOREEMBOLSOSjygactivo; APAGADO de fábrica, llave `sharedLedger` +
+  `Config['sharedLedger'].mode` `warn`|`block`):** todo camino NUEVO que acredite una transferencia del banco llama a `_sharedClaim` justo antes de
+  `girox.depositToUser` y suelta (`_sharedRelease`, con `await`) SOLO si la carga seguro no entró (`_sharedSureNotIn`). Decide solo ENTRE apps: no
+  reemplaza a `claiming` ni a `HgcashCharge`. `src/services/sharedLedger.js`, `_sharedNameHash` y `_sharedPeople` son el protocolo común: no
+  cambiarlos en un solo repo. `BANK_SHARED_URI` va en los secrets, nunca en el repo, el panel ni un log. No renombrar
+  `// ===== #251 REGISTRO COMPARTIDO` / su `fin`. Detalle en `docs/ARCHITECTURE.md` §13. Test: `node scripts/test-shared-ledger.js`.
 - **Bono GENERAL de carga (#240, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS → "🎉 Bono general
   de carga", APAGADO por defecto, fecha de fin obligatoria, se apaga solo). Compite DENTRO de `resolveAutoBonus` (`_generalDepositBonusFor`):
   va EL MAYOR contra el bono automático reservado (si gana, el reservado se devuelve con `revert()`), nunca pisa un bono MAYOR tipeado por el
@@ -310,7 +317,7 @@ Deploy: AWS Elastic Beanstalk. Dominio público: vipcargas.com. Git user: jupedr
 - **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU,
   etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una llave o tarjeta nueva de banco / CBU va en esa
   sección, nunca en COMANDOS (llaves: sumar a `featureFlags.BANK_KEYS`, bloque "🔌 Funciones de banco"; sus rutas de escritura van en
-  `STAFF_SECTION_API.banksConfig`). Hoy: CBU por DNI (#243, réplica #245 de AUTOREEMBOLSOSjygactivo).
+  `STAFF_SECTION_API.banksConfig`). Hoy: CBU por DNI (#243, réplica #245 de AUTOREEMBOLSOSjygactivo) y el registro compartido (#249).
 
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial

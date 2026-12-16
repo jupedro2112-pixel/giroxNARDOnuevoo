@@ -1082,6 +1082,7 @@ VIPCARGAS con su JWT, y el cliente nunca más necesita conocer su clave del casi
 | `_runVipSweepCheck` (sweep VIP) | 1 h (corre a las 05 ART) | activo | claim atómico por día en Config (`vip_sweep_day`) → instancia única |
 | `_runFcmPrune` | 24 h | activo | flag anti-overlap en memoria |
 | `fbAdsWebhook.startWorker` | 5 min | activo | nextRetryAt |
+| `_sharedSyncTick` (#249) | 60 s | **APAGADO de fábrica** (solo con `sharedLedger` ON y `BANK_SHARED_URI`) | escrituras condicionales a `sharedSync` / `sharedTakenBy` vacíos |
 | Limpieza mensajes >3d | 6 h | activo (red de seguridad del TTL) | deleteMany |
 
 Migraciones one-shot: patrón flag en Config (`migration_*_done`) en `initializeData()`.
@@ -1703,3 +1704,29 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   la fuente "comprobante" hasta corregir las anclas).
 - Límite: el DNI "por el banco" es el de quien pagó (ver WORKLOG #242, límites conocidos).
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).
+
+## 13. Registro compartido entre apps (#249, réplica del #251 de AUTOREEMBOLSOSjygactivo) — APAGADO de fábrica
+
+`src/services/sharedLedger.js` (copia BYTE A BYTE de la fuente: es el protocolo común; ninguna función tira, contesta `{unavailable}`) + bloque
+`// ===== #251 REGISTRO COMPARTIDO` … `fin` de `server.js`. Segunda conexión de mongoose, perezosa, `BANK_SHARED_URI`.
+
+- **Llaves:** `featureFlags.sharedLedger` (🏛️ Bancos — Configuración) + `Config['sharedLedger'].mode` `warn` | `block`. `_sharedMode` lee las dos
+  directo de la base; si falla vale el último modo conocido (sin lectura previa, apagado).
+- **Nombre de la app:** `BANK_SHARED_APP` o el dominio de `PUBLIC_BASE_URL` (`_projectLabel`). Distinto en cada app.
+- **Colecciones:** `transfers` (`_id` = clave; `app`, `state` `claimed` → `charged`, `token`; TTL 180 d), `receipts` (imagen / COELSA),
+  `unlinked` (cargas a mano sin transferencia, 3 d), `people` (hash de titular → apps donde cargó), `apps` (latido), `events`.
+  Titulares, CUIT y CBU van como sha256; los usuarios, en claro.
+- **Claves:** `c:<COELSA>` y `m:<banco>:<movementId>` (hgcash: el `id` del aviso; Finpro: `fp:…`). Se reclaman todas o ninguna.
+- **Reclamo:** `_sharedClaim` justo antes de `girox.depositToUser` en `hgcashAutoCarga` y en `POST /api/admin/deposit`. `_sharedRelease` (siempre
+  con `await`) solo si la carga seguro no entró: falló antes de la plataforma o `_sharedSureNotIn(result)`. Lo dudoso queda tomado; el
+  reintento de esta app lo vuelve a conseguir.
+- **Si frena (`block`):** devuelve el bono reservado y suelta `HgcashCharge`. Otra app ya la cargó ⇒ `duplicate` + `sharedTakenBy`; solo
+  tomada, sin base común o con un intento fallido acá (`chargeAttempts`) ⇒ `needs_review`.
+- **Carga manual:** `_hgManualCandidate` (solo lee; el mismo criterio que consume después) dice qué transferencia reclamar; sin candidata, en
+  `block` se miran los comprobantes del cliente (COELSA, o titular + monto en 24 h). Frenada ⇒ 409 `SHARED_TAKEN` y el panel ofrece
+  confirmar (`sharedForce`): la transferencia ajena queda excluida del consumo (`excludeId`). Base común caída ⇒ carga con advertencia.
+- **`_sharedSyncTick` (1 min):** anota lo cargado acá en los últimos 3 días (`BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA DOBLE, chat +
+  Telegram), marca lo pendiente que cargó otra app y lee el historial de titulares (`Config['sharedledgerpeople']`; se relee al prender).
+- **Reclamo sin terminar de otra app:** Movimientos del banco → "🔓 Soltar" (admin general; más de 30 min y nunca algo ya cargado).
+- **Rutas:** `/api/admin/shared-ledger` (GET / POST), `/remove-app`, `/release`: solo admin general, en `STAFF_SECTION_API.banksConfig`.
+- Test: `node scripts/test-shared-ledger.js`.

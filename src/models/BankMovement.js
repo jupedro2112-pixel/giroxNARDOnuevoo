@@ -88,6 +88,9 @@ const bankMovementSchema = new mongoose.Schema({
   resolutionNote: { type: String, default: null },
   outKind: { type: String, default: null },        // salientes: payout | unknown (| sweep = bajada de un proyecto hermano con la misma cuenta hgcash)
   payoutId: { type: String, default: null },
+  // #251 registro compartido entre apps (sin default: solo se escriben con la función prendida)
+  sharedSync: { type: String },    // 'ok' = anotada en la base común | 'conflict' = otra app ya la tenía (posible carga doble)
+  sharedTakenBy: { type: String }, // la app que la cargó
 
   createdAt: { type: Date, default: Date.now, index: true }
 }, {
@@ -99,5 +102,7 @@ bankMovementSchema.index({ direction: 1, matchStatus: 1, amount: 1, createdAt: -
 // #241 Sorteos (réplica #271c): multicuenta por banco (titulares de los movimientos de un grupo de clientes).
 bankMovementSchema.index({ matchedUserId: 1, matchStatus: 1 });
 bankMovementSchema.index({ fromKey: 1 });
+// #251 registro compartido: recorridas por fecha de lo cargado / lo pendiente.
+bankMovementSchema.index({ direction: 1, matchStatus: 1, createdAt: -1 });
 
 module.exports = mongoose.models['BankMovement'] || mongoose.model('BankMovement', bankMovementSchema);

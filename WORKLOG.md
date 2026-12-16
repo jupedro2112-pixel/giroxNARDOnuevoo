@@ -8,6 +8,31 @@
 
 ## Sesión 2026-12-16
 
+### 249. 🔗 Registro compartido de transferencias entre apps — réplica del #251 de AUTOREEMBOLSOSjygactivo — APAGADO de fábrica — admin-sw v81
+
+Varias apps del owner comparten banco y ninguna sabía si la transferencia ya se había cargado en otra. Ahora cada app puede anotar en una
+base de Mongo chica y aparte (`BANK_SHARED_URI` en los secrets) qué transferencia está cargando o ya cargó. Llave `sharedLedger` (🏛️ Bancos —
+Configuración → 🔌 Funciones de banco) y modo `warn` (de fábrica: avisa y carga igual) o `block` (frena). Los `#251` del código son el número
+de la FUENTE. Detalle en `docs/ARCHITECTURE.md` §13.
+
+- **Reclaman:** toda carga automática del banco (`hgcashAutoCarga`: hgcash, Finpro por aviso, por comprobante y por re-verificación) y la
+  carga manual del panel, justo antes de `girox.depositToUser`.
+- **No reclaman (no son transferencias del banco):** `/api/movements/deposit` y las devoluciones de retiros.
+- **Diferencias con la fuente:** acá la plataforma no dice `ambiguous`: `_sharedSureNotIn` toma como rechazo claro solo un 4xx con código de
+  la API (o 422); corte, 5xx, 429 o saturación dejan el reclamo puesto (el reintento de esta app lo reusa: misma reference). Una
+  transferencia que ya tuvo un intento fallido acá no se cierra sola como duplicada: va a revisión. El bono reservado se devuelve si el
+  registro frena. No hay asignación desde la bandeja ni elección de transferencia: la carga manual busca la de siempre
+  (`_hgManualCandidate`, sacada de `hgcashConsumeOnManualDeposit` sin cambiar el criterio). La llave se lee directo de la base
+  (`featureFlags.isOn` acá da "apagada" si la base falla). Sin #252 (carga sin comprobante) ni #253.
+- **Límites:** una carga manual solo reclama si la transferencia ya estaba vinculada a ese cliente (intento automático fallido o en
+  revisión); si no, se compara por el comprobante y queda anotada "a mano sin transferencia" (la otra app recibe un aviso, no frena). En
+  Finpro sin COELSA y con un id distinto en cada app no hay clave común. En modo sombra lo que se carga a mano no queda vinculado.
+- **Para prenderlo:** `BANK_SHARED_URI` en los secrets y `PUBLIC_BASE_URL` (o `BANK_SHARED_APP`) DISTINTO en cada app; primero en aviso. Un clon que
+  comparte `SSM_PATH` necesita `BANK_SHARED_APP` / `PUBLIC_BASE_URL` propios en `SSM_SKIP_KEYS`.
+
+Test: `node scripts/test-shared-ledger.js` (57 OK; dos apps simuladas y claves / hashes fijos iguales a los de la fuente). `test-dni-cbu.js` y
+`test-general-bonus.js` ajustados (lista de llaves, versión del panel, recorte de la ruta). `test-sorteos-server.js` ya fallaba antes.
+
 ### 248. 🔒 Registro público — ya no vincula un jugador de 1girox que existe sin probar su clave — réplica #279c de BUFFALOGIROX
 
 **Problema (robo de cuenta, plata real):** `/api/auth/register` y la rama master de `/api/landing/signup` llaman a
