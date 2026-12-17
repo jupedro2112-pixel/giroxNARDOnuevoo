@@ -257,5 +257,8 @@ const trs = () => ((shared.cs.transfers || {}).rows || []);
   const ci = html.indexOf('id="sharedLedgerForm"'); t('la tarjeta vive en 🏛️ Bancos — Configuración y sus rutas cuelgan de esa sección', html.slice(html.lastIndexOf('<section id="', ci)).startsWith('<section id="banksConfigSection"') && /banksConfig: \[[\s\S]*?\['\/api\/admin\/shared-ledger', 'write'\]\],/.test(srv));
   t('la dirección de la base no está escrita en el código', !/mongodb(\+srv)?:\/\/[^\\(]/.test(cut('// ===== #251 REGISTRO COMPARTIDO =====', '// ===== fin #251') + rd('src/services/sharedLedger.js')));
 
+  for (const [st, re] of [['charged', /YA SE CARGÓ en a\.com \(@ana\)/], ['claimed', /está tomada \(sin terminar\) en a\.com/]]) { // el comprobante llegó a la otra app ANTES de prender el registro: allá no quedó anotado, la transferencia sí
+    const [x, y] = pair('block'), cz9 = 'D4RO172VPXOW8MKD2KJ3QE'; if (st === 'charged') await x.ledger.markCharged('a.com', ['c:' + cz9], { username: 'ana' }); else await x.ledger.claim('a.com', ['c:' + cz9], { username: 'ana' });
+    await y.F._sharedReceiptCheck({ imageHash: 'zz', coelsaCode: cz9, userId: 'u2', username: 'otro2', amount: 7700 }); t(`comprobante de una transferencia que otra app tiene (${st}) ⇒ avisa al llegar`, y.notes.filter((n) => re.test(n)).length === 1 && y.notes.length === 1, y.notes); }
   console.log(`\n${ok} OK · ${fail} fallas`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
